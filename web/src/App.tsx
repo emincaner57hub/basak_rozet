@@ -143,12 +143,13 @@ function Shell({ children }: { children: ReactNode }) {
         </nav>
         <div className="border-t border-line px-4 py-3 text-xs">
           <div className="truncate font-medium">{currentUser?.name}</div>
-          <div className="flex items-center justify-between text-muted">
-            <span className="truncate">{currentUser?.email}</span>
-            <button className="hover:text-bad" onClick={() => api.logout().finally(() => location.assign('/'))}>
-              Çıkış
-            </button>
-          </div>
+          <div className="truncate text-muted">{currentUser?.email}</div>
+          <button
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink/80 hover:border-bad hover:bg-bad/5 hover:text-bad"
+            onClick={() => api.logout().finally(() => location.assign('/'))}
+          >
+            <span aria-hidden>⎋</span> Çıkış
+          </button>
         </div>
       </aside>
       <main className="min-w-0 flex-1">{children}</main>
