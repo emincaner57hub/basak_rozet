@@ -40,6 +40,29 @@ describe('Başak Rozet akışı', () => {
     return { chain, moda, izmir, solo, a, b, logo, stand };
   }
 
+  it('müşteri türleri: varsayılan Kafe, yeni tür, atama, silme koruması', async () => {
+    const types = await req<any[]>('GET', '/api/customer-types');
+    expect(types.map((t) => t.name)).toEqual(['Kafe', 'Veteriner', 'Yoga Stüdyosu']);
+    const kafe = types[0];
+    const s = await setup();
+    // tür verilmeyen müşteri Kafe olur; şube de
+    expect((await req('GET', `/api/customers/${s.solo.id}`)).typeName).toBe('Kafe');
+    expect((await req('GET', `/api/customers/${s.moda.id}`)).typeId).toBe(kafe.id);
+    await expect(req('POST', '/api/customer-types', { name: 'kafe' })).rejects.toMatchObject({ status: 409 });
+    const pet = await req('POST', '/api/customer-types', { name: 'Pet Shop' });
+    const vet = await req('POST', '/api/customers', { name: 'Pati Klinik', kind: 'single', typeId: types[1].id });
+    expect((await req('GET', `/api/customers/${vet.id}`)).typeName).toBe('Veteriner');
+    // düzenlemede tür gönderilmezse değişmez
+    await req('PUT', `/api/customers/${vet.id}`, { name: 'Pati Klinik 2', kind: 'single' });
+    expect((await req('GET', `/api/customers/${vet.id}`)).typeName).toBe('Veteriner');
+    await expect(req('POST', '/api/customers', { name: 'X', kind: 'single', typeId: 99999 })).rejects.toMatchObject({ status: 400 });
+    await expect(req('DELETE', `/api/customer-types/${types[1].id}`)).rejects.toMatchObject({ status: 409 });
+    await req('DELETE', `/api/customer-types/${pet.id}`);
+    const after = await req<any[]>('GET', '/api/customer-types');
+    expect(after.find((t) => t.name === 'Veteriner').customerCount).toBe(1);
+    expect(after.some((t) => t.name === 'Pet Shop')).toBe(false);
+  });
+
   it('müşteri portalı: satın almacı kodu, atanan şubeler, sipariş ve gelen siparişler', async () => {
     const s = await setup();
     await req('PUT', `/api/customers/${s.chain.id}/prices/${s.a.id}`, { price: 5500 });

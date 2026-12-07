@@ -450,6 +450,20 @@ const MIGRATIONS: string[] = [
   ALTER TABLE orders ADD COLUMN delivered_at DATE;
   CREATE INDEX orders_date ON orders(date);
   `,
+  // 9 — Müşteri türü (Ayarlar'dan yönetilir: Kafe, Veteriner, Yoga Stüdyosu…); mevcut müşterilerin hepsi Kafe
+  `
+  CREATE TABLE customer_types (
+    id         SERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    sort       INTEGER NOT NULL DEFAULT 0,
+    active     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE UNIQUE INDEX customer_types_name ON customer_types(lower(name));
+  INSERT INTO customer_types(name, sort) VALUES ('Kafe', 1), ('Veteriner', 2), ('Yoga Stüdyosu', 3);
+  ALTER TABLE customers ADD COLUMN type_id INTEGER REFERENCES customer_types(id);
+  UPDATE customers SET type_id = (SELECT id FROM customer_types WHERE name = 'Kafe');
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {

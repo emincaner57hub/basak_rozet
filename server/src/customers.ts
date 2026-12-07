@@ -118,6 +118,8 @@ const customerSchema = z
     code: optText(30),
     name: z.string().trim().min(1, 'Ad girin').max(120),
     kind: z.enum(['chain', 'branch', 'single']),
+    /** Müşteri türü (Ayarlar › Müşteri türleri); boşsa sıradaki ilk aktif tür (Kafe) */
+    typeId: z.number().int().positive().nullish(),
     parentId: z.number().int().positive().nullish(),
     billTo: z.enum(['self', 'parent']).default('self'),
     legalName: optText(200),
@@ -141,7 +143,7 @@ const customerSchema = z
     note: optText(1000),
     active: z.boolean().default(true),
   })
-  .refine((c) => (c.kind === 'branch') === !!c.parentId, { message: 'Şube bir zincire bağlı olmalı; zincir ve tek kafe bağlanmaz' })
+  .refine((c) => (c.kind === 'branch') === !!c.parentId, { message: 'Şube bir zincire bağlı olmalı; zincir ve tek şube bağlanmaz' })
   .refine((c) => c.kind === 'branch' || c.billTo === 'self', { message: 'Yalnız şube faturayı merkeze kesebilir' });
 
 const mapCustomer = (r: Row) => ({
@@ -149,6 +151,8 @@ const mapCustomer = (r: Row) => ({
   code: r.code,
   name: r.name,
   kind: r.kind,
+  typeId: r.type_id ?? null,
+  typeName: r.type_name ?? null,
   parentId: r.parent_id,
   parentName: r.parent_name ?? null,
   billTo: r.bill_to,
@@ -178,10 +182,10 @@ export function registerCustomers(app: FastifyInstance, { db }: { db: Db }) {
   app.get('/api/customers', async (req) => {
     const q = z.object({ q: z.string().max(80).optional(), all: z.enum(['1']).optional() }).parse(req.query);
     const rows = await db.query<Row>(
-      `SELECT c.*, p.name parent_name, p.discount parent_discount,
+      `SELECT c.*, p.name parent_name, p.discount parent_discount, t.name type_name,
               (SELECT COUNT(*) FROM customers b WHERE b.parent_id = c.id) branch_count,
               CASE WHEN c.kind <> 'branch' OR c.bill_to = 'self' THEN ${BALANCE_SQL} END balance
-       FROM customers c LEFT JOIN customers p ON p.id = c.parent_id
+       FROM customers c LEFT JOIN customers p ON p.id = c.parent_id LEFT JOIN customer_types t ON t.id = c.type_id
        WHERE ($1::boolean OR c.active)
          AND ($2::text IS NULL OR c.name ILIKE '%' || $2 || '%' OR c.code ILIKE $2 || '%' OR c.tax_id LIKE $2 || '%' OR p.name ILIKE '%' || $2 || '%')
        ORDER BY COALESCE(p.name, c.name), c.parent_id NULLS FIRST, c.name`,
@@ -193,13 +197,15 @@ export function registerCustomers(app: FastifyInstance, { db }: { db: Db }) {
   app.get('/api/customers/:id', async (req) => {
     const id = idParam(req.params);
     const [c] = await db.query<Row>(
-      `SELECT c.*, p.name parent_name, p.discount parent_discount, CASE WHEN c.kind <> 'branch' OR c.bill_to = 'self' THEN ${BALANCE_SQL} END balance
-       FROM customers c LEFT JOIN customers p ON p.id = c.parent_id WHERE c.id = $1`,
+      `SELECT c.*, p.name parent_name, p.discount parent_discount, t.name type_name,
+              CASE WHEN c.kind <> 'branch' OR c.bill_to = 'self' THEN ${BALANCE_SQL} END balance
+       FROM customers c LEFT JOIN customers p ON p.id = c.parent_id LEFT JOIN customer_types t ON t.id = c.type_id WHERE c.id = $1`,
       [id],
     );
     if (!c) throw fail(404, 'Müşteri bulunamadı');
     const branches = await db.query<Row>(
-      `SELECT c.*, CASE WHEN c.bill_to = 'self' THEN ${BALANCE_SQL} END balance FROM customers c WHERE c.parent_id = $1 ORDER BY c.name`,
+      `SELECT c.*, t.name type_name, CASE WHEN c.bill_to = 'self' THEN ${BALANCE_SQL} END balance
+       FROM customers c LEFT JOIN customer_types t ON t.id = c.type_id WHERE c.parent_id = $1 ORDER BY c.name`,
       [id],
     );
     return { ...mapCustomer(c), branches: branches.map(mapCustomer) };
@@ -216,6 +222,17 @@ export function registerCustomers(app: FastifyInstance, { db }: { db: Db }) {
         const [dup] = await q.query<{ id: number; name: string }>('SELECT id, name FROM customers WHERE lower(code) = lower($1)', [b.code]);
         if (dup && dup.id !== id) throw fail(409, `Bu kod zaten kullanılıyor: ${dup.name}`);
       }
+      let typeId = b.typeId ?? null;
+      if (typeId) {
+        const [t] = await q.query('SELECT 1 FROM customer_types WHERE id = $1', [typeId]);
+        if (!t) throw fail(400, 'Müşteri türü bulunamadı');
+      } else {
+        // Tür verilmediyse: düzenlemede mevcut tür kalır, yeni kayıtta sıradaki ilk aktif tür
+        const [t] = id
+          ? await q.query<{ id: number | null }>('SELECT type_id id FROM customers WHERE id = $1', [id])
+          : await q.query<{ id: number }>('SELECT id FROM customer_types WHERE active ORDER BY sort, id LIMIT 1');
+        typeId = t?.id ?? null;
+      }
       if (id) {
         const [cur] = await q.query<{ kind: string }>('SELECT kind FROM customers WHERE id = $1', [id]);
         if (!cur) throw fail(404, 'Müşteri bulunamadı');
@@ -225,20 +242,20 @@ export function registerCustomers(app: FastifyInstance, { db }: { db: Db }) {
       }
       const vals = [
         b.code, b.name, b.kind, b.parentId ?? null, b.billTo, b.legalName, b.taxId, b.taxOffice, b.address, b.city, b.contactName,
-        b.phone, b.email, b.paymentDays, b.openingBalance, b.openingDate ?? null, b.note, b.active, b.discount,
+        b.phone, b.email, b.paymentDays, b.openingBalance, b.openingDate ?? null, b.note, b.active, b.discount, typeId,
       ];
       if (id) {
         await q.query(
           `UPDATE customers SET code=$1, name=$2, kind=$3, parent_id=$4, bill_to=$5, legal_name=$6, tax_id=$7, tax_office=$8, address=$9, city=$10,
-             contact_name=$11, phone=$12, email=$13, payment_days=$14, opening_balance=$15, opening_date=$16, note=$17, active=$18, discount=$19 WHERE id=$20`,
+             contact_name=$11, phone=$12, email=$13, payment_days=$14, opening_balance=$15, opening_date=$16, note=$17, active=$18, discount=$19, type_id=$20 WHERE id=$21`,
           [...vals, id],
         );
         return { id };
       }
       const [r] = await q.query<{ id: number }>(
         `INSERT INTO customers(code, name, kind, parent_id, bill_to, legal_name, tax_id, tax_office, address, city, contact_name, phone, email,
-           payment_days, opening_balance, opening_date, note, active, discount)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
+           payment_days, opening_balance, opening_date, note, active, discount, type_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,
         vals,
       );
       return r;
@@ -256,6 +273,42 @@ export function registerCustomers(app: FastifyInstance, { db }: { db: Db }) {
     );
     if (used.length) throw fail(409, 'Bu müşterinin belgeleri ya da şubeleri var; silinemez, pasif yapın');
     await db.query('DELETE FROM customers WHERE id = $1', [id]);
+    return { ok: true };
+  });
+
+  // ---- Müşteri türleri (Ayarlar) ----
+  const typeSchema = z.object({
+    name: z.string().trim().min(1, 'Tür adı girin').max(60),
+    active: z.boolean().default(true),
+    sort: z.number().int().min(0).max(9999).optional(),
+  });
+  app.get('/api/customer-types', async () =>
+    db.query(
+      `SELECT t.id, t.name, t.sort, t.active, (SELECT COUNT(*)::int FROM customers c WHERE c.type_id = t.id) "customerCount"
+       FROM customer_types t ORDER BY t.sort, t.id`,
+    ),
+  );
+  async function saveType(id: number | null, body: unknown) {
+    const b = typeSchema.parse(body);
+    const [dup] = await db.query<{ id: number }>('SELECT id FROM customer_types WHERE lower(name) = lower($1)', [b.name]);
+    if (dup && dup.id !== id) throw fail(409, `Bu tür zaten var: ${b.name}`);
+    if (id) {
+      const r = await db.query('UPDATE customer_types SET name = $1, active = $2, sort = COALESCE($3, sort) WHERE id = $4 RETURNING id', [b.name, b.active, b.sort ?? null, id]);
+      if (!r.length) throw fail(404, 'Tür bulunamadı');
+      return { id };
+    }
+    const [r] = await db.query<{ id: number }>(
+      'INSERT INTO customer_types(name, active, sort) VALUES ($1, $2, COALESCE($3, (SELECT COALESCE(MAX(sort), 0) + 1 FROM customer_types))) RETURNING id',
+      [b.name, b.active, b.sort ?? null],
+    );
+    return r;
+  }
+  app.post('/api/customer-types', async (req) => saveType(null, req.body));
+  app.put('/api/customer-types/:id', async (req) => saveType(idParam(req.params), req.body));
+  app.delete('/api/customer-types/:id', async (req) => {
+    const id = idParam(req.params);
+    if ((await db.query('SELECT 1 FROM customers WHERE type_id = $1 LIMIT 1', [id])).length) throw fail(409, 'Bu türde müşteri var; silinemez, pasif yapın');
+    await db.query('DELETE FROM customer_types WHERE id = $1', [id]);
     return { ok: true };
   });
 

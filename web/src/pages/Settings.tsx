@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type Customer, type PortalUser, type Settings, type User } from '../api';
+import { api, type Customer, type CustomerType, type PortalUser, type Settings, type User } from '../api';
 import { getUser } from '../App';
 import { Badge, Confirm, ErrorLine, Field, Modal, Page, SearchSelect, useLoad, useToast } from '../ui';
 
@@ -10,6 +10,7 @@ export function SettingsPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <CompanyCard />
         <div className="space-y-4">
+          <CustomerTypesCard />
           {me?.role === 'admin' && <UsersCard />}
           <PasswordCard />
         </div>
@@ -65,6 +66,117 @@ function CompanyCard() {
       >
         Kaydet
       </button>
+    </div>
+  );
+}
+
+/** Müşteri türleri: Kafe, Veteriner, Yoga Stüdyosu… müşteri kartında ilk satırda seçilir */
+function CustomerTypesCard() {
+  const { data, error, reload } = useLoad(() => api.customerTypes(), []);
+  const [name, setName] = useState('');
+  const [edit, setEdit] = useState<CustomerType | null>(null);
+  const [del, setDel] = useState<CustomerType | null>(null);
+  const toast = useToast();
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    try {
+      await fn();
+      toast(ok);
+      reload();
+      return true;
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+      return false;
+    }
+  };
+  return (
+    <div className="card p-5">
+      <h2 className="mb-1 font-semibold">Müşteri türleri</h2>
+      <p className="mb-3 text-xs text-muted">Müşteri kartında ilk satırda seçilir. Kullanılan tür silinemez; listeden kaldırmak için pasif yapın.</p>
+      <ErrorLine error={error} />
+      <table className="tbl">
+        <tbody>
+          {data?.map((t) => (
+            <tr key={t.id} className={t.active ? '' : 'opacity-50'}>
+              <td className="font-medium">
+                {edit?.id === t.id ? (
+                  <input
+                    className="input"
+                    autoFocus
+                    value={edit.name}
+                    onChange={(e) => setEdit({ ...edit, name: e.target.value })}
+                    onKeyDown={async (e) => {
+                      if (e.key === 'Escape') setEdit(null);
+                      if (e.key === 'Enter' && edit.name.trim() && (await run(() => api.saveCustomerType(t.id, { name: edit.name, active: t.active }), 'Kaydedildi'))) setEdit(null);
+                    }}
+                  />
+                ) : (
+                  t.name
+                )}
+              </td>
+              <td className="text-xs text-muted">{t.customerCount} müşteri</td>
+              <td className="whitespace-nowrap text-right text-xs">
+                {edit?.id === t.id ? (
+                  <>
+                    <button
+                      className="text-brand hover:underline"
+                      disabled={!edit.name.trim()}
+                      onClick={async () => {
+                        if (await run(() => api.saveCustomerType(t.id, { name: edit.name, active: t.active }), 'Kaydedildi')) setEdit(null);
+                      }}
+                    >
+                      Kaydet
+                    </button>
+                    <button className="ml-3 text-muted hover:underline" onClick={() => setEdit(null)}>
+                      Vazgeç
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button className="text-brand hover:underline" onClick={() => setEdit(t)}>
+                      Düzenle
+                    </button>
+                    <button className="ml-3 text-muted hover:underline" onClick={() => run(() => api.saveCustomerType(t.id, { name: t.name, active: !t.active }), t.active ? 'Pasif yapıldı' : 'Aktif yapıldı')}>
+                      {t.active ? 'Pasif yap' : 'Aktif yap'}
+                    </button>
+                    {t.customerCount === 0 && (
+                      <button className="ml-3 text-bad hover:underline" onClick={() => setDel(t)}>
+                        Sil
+                      </button>
+                    )}
+                  </>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <form
+        className="mt-3 flex gap-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (await run(() => api.saveCustomerType(null, { name, active: true }), 'Tür eklendi')) setName('');
+        }}
+      >
+        <input className="input flex-1" placeholder="Yeni tür (ör. Pet shop)" value={name} onChange={(e) => setName(e.target.value)} />
+        <button className="btn btn-sm" disabled={!name.trim()}>
+          + Ekle
+        </button>
+      </form>
+      {del && (
+        <Confirm
+          title="Türü sil"
+          text={`“${del.name}” silinsin mi?`}
+          yes="Sil"
+          danger
+          onClose={() => setDel(null)}
+          onYes={async () => {
+            await api.deleteCustomerType(del.id);
+            toast('Silindi');
+            setDel(null);
+            reload();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -371,7 +483,7 @@ function PortalUserDialog({ u, onClose, onSaved }: { u: PortalUser | null; onClo
               </span>
             );
           })}
-          {!ids.length && <span className="text-sm text-muted">Henüz atanmadı: zincir, şube ya da tek kafe ekleyin.</span>}
+          {!ids.length && <span className="text-sm text-muted">Henüz atanmadı: zincir, şube ya da tek şube ekleyin.</span>}
         </div>
         <SearchSelect
           items={all.filter((c) => !ids.includes(c.id))}

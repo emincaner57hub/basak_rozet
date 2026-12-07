@@ -134,7 +134,7 @@ export function InvoiceNewPage() {
             value={customerId}
             onChange={(id) => setCustomerId(id)}
             label={(c) => c.name}
-            sub={(c) => (pendingIds.has(c.id) ? 'Fatura bekleyen irsaliyesi var' : c.kind === 'chain' ? 'Zincir (merkez)' : c.kind === 'branch' ? 'Franchise' : 'Tek kafe')}
+            sub={(c) => (pendingIds.has(c.id) ? 'Fatura bekleyen irsaliyesi var' : c.kind === 'chain' ? 'Zincir (merkez)' : c.kind === 'branch' ? 'Franchise' : 'Tek şube')}
           />
         </Field>
         <Field label="Fatura tarihi">

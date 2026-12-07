@@ -214,7 +214,7 @@ export async function parseOrderFile(q: Queryable, data: Buffer, opts: { chainId
 
   if (format === 'long') {
     if (custCodeCol < 0 && custNameCol < 0 && !opts.customerId) {
-      throw fail(400, 'Dosyada şube/müşteri sütunu yok. Tek kafe siparişi ise yüklemeden önce müşteriyi seçin.');
+      throw fail(400, 'Dosyada şube/müşteri sütunu yok. Tek şube siparişi ise yüklemeden önce müşteriyi seçin.');
     }
     for (let r = headerIdx + 1; r < grid.length; r++) {
       const row = grid[r];

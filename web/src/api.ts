@@ -6,6 +6,9 @@ export interface Customer {
   code: string | null;
   name: string;
   kind: CustomerKind;
+  /** Müşteri türü (Ayarlar › Müşteri türleri): Kafe, Veteriner, Yoga Stüdyosu… */
+  typeId: number | null;
+  typeName: string | null;
   parentId: number | null;
   parentName: string | null;
   billTo: 'self' | 'parent';
@@ -29,7 +32,14 @@ export interface Customer {
   balance: number | null;
   billable: boolean;
 }
-export type CustomerInput = Omit<Customer, 'id' | 'parentName' | 'parentDiscount' | 'branchCount' | 'balance' | 'billable'>;
+export type CustomerInput = Omit<Customer, 'id' | 'typeName' | 'parentName' | 'parentDiscount' | 'branchCount' | 'balance' | 'billable'>;
+export interface CustomerType {
+  id: number;
+  name: string;
+  sort: number;
+  active: boolean;
+  customerCount: number;
+}
 
 export interface Product {
   id: number;
@@ -598,6 +608,10 @@ export const api = {
   customer: (id: number) => req<Customer & { branches: Customer[] }>('GET', `/api/customers/${id}`),
   saveCustomer: (id: number | null, b: CustomerInput) => req<{ id: number }>(id ? 'PUT' : 'POST', id ? `/api/customers/${id}` : '/api/customers', b),
   deleteCustomer: (id: number) => req('DELETE', `/api/customers/${id}`),
+  customerTypes: () => req<CustomerType[]>('GET', '/api/customer-types'),
+  saveCustomerType: (id: number | null, b: { name: string; active: boolean; sort?: number }) =>
+    req<{ id: number }>(id ? 'PUT' : 'POST', id ? `/api/customer-types/${id}` : '/api/customer-types', b),
+  deleteCustomerType: (id: number) => req('DELETE', `/api/customer-types/${id}`),
   catalog: (customerId: number) => req<CatalogItem[]>('GET', `/api/customers/${customerId}/catalog`),
   prices: (customerId: number) => req<{ productId: number; code: string; name: string; listPrice: number | null; price: number }[]>('GET', `/api/customers/${customerId}/prices`),
   setPrice: (customerId: number, productId: number, price: number | null) => req('PUT', `/api/customers/${customerId}/prices/${productId}`, { price }),
@@ -682,7 +696,7 @@ export const api = {
   receivables: () => req<Receivable[]>('GET', '/api/reports/receivables'),
 };
 
-export const KIND_LABEL: Record<CustomerKind, string> = { chain: 'Zincir', branch: 'Şube', single: 'Tek kafe' };
+export const KIND_LABEL: Record<CustomerKind, string> = { chain: 'Zincir', branch: 'Şube', single: 'Tek şube' };
 export const CHANNEL_LABEL: Record<Channel, string> = { panel: 'Panel', phone: 'Telefon', whatsapp: 'WhatsApp', email: 'E-posta', excel: 'Excel', portal: 'Portal' };
 export const ORDER_STATUS: Record<OrderStatus, { label: string; tone: Tone }> = {
   open: { label: 'Açık', tone: 'brand' },
