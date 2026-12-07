@@ -755,7 +755,7 @@ export function ExcelImportPage() {
       <div className="mb-4 grid grid-cols-3 gap-4">
         <div className="card p-4">
           <h3 className="mb-1 font-semibold">1. Kimin dosyası?</h3>
-          <p className="mb-3 text-xs text-muted">Zincir seçerseniz şube adları yalnız o zincirde aranır. Tek kafe dosyasında kafeyi seçin.</p>
+          <p className="mb-3 text-xs text-muted">Zincir seçerseniz şube adları yalnız o zincirde aranır. Tek şube dosyasında müşteriyi seçin.</p>
           <Field label="Zincir" className="mb-2">
             <SearchSelect
               items={chains}

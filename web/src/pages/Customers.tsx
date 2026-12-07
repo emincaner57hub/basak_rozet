@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, KIND_LABEL, type Customer, type CustomerInput } from '../api';
 import { Link, queryParam, useNav } from '../router';
 import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, Tabs, useLoad, useToast } from '../ui';
@@ -6,11 +6,11 @@ import { formatTL, today, trDate } from '../money';
 import { StatementView } from './Payments';
 import { OrdersTable } from './Orders';
 
-/** Müşteri listesi: zincirler şubeleriyle birlikte, tek kafeler ayrı */
+/** Müşteri listesi: zincirler şubeleriyle birlikte, tek şubeler ayrı */
 type KindFilter = 'all' | 'single' | 'chain' | 'branch';
 const KIND_FILTERS: [KindFilter, string][] = [
   ['all', 'Tümü'],
-  ['single', 'Kafe'],
+  ['single', 'Tek şube'],
   ['chain', 'Zincir'],
   ['branch', 'Şube'],
 ];
@@ -34,7 +34,7 @@ export function CustomersPage() {
   const rows = useMemo(() => {
     const list = data ?? [];
     const s = q.trim().toLocaleLowerCase('tr');
-    const hit = (c: Customer) => !s || [c.name, c.code, c.taxId, c.city, c.parentName].some((x) => x?.toLocaleLowerCase('tr').includes(s));
+    const hit = (c: Customer) => !s || [c.name, c.code, c.taxId, c.city, c.parentName, c.typeName].some((x) => x?.toLocaleLowerCase('tr').includes(s));
     // Tür seçiliyse düz liste (şubeler zincir adıyla)
     if (kind !== 'all') return list.filter((c) => c.kind === kind && hit(c)).map((c) => ({ c, depth: 0 }));
     const top = list.filter((c) => c.kind !== 'branch');
@@ -56,14 +56,14 @@ export function CustomersPage() {
   return (
     <Page
       title="Müşteriler"
-      subtitle={`${stats.chains} zincir · ${stats.branches} şube · ${stats.singles} tek kafe`}
+      subtitle={`${stats.chains} zincir · ${stats.branches} şube · ${stats.singles} tek şube`}
       actions={
         <>
           <button className="btn" onClick={() => setEditing({ kind: 'chain' })}>
             + Zincir
           </button>
           <button className="btn" onClick={() => setEditing({ kind: 'single' })}>
-            + Tek kafe
+            + Tek şube
           </button>
           <button className="btn btn-primary" onClick={() => setEditing({ kind: 'branch' })}>
             + Şube
@@ -114,6 +114,7 @@ export function CustomersPage() {
                 <td>
                   <Badge tone={c.kind === 'chain' ? 'brand' : 'muted'}>{c.kind === 'branch' && c.billTo === 'self' ? 'Franchise' : KIND_LABEL[c.kind]}</Badge>
                   {c.kind === 'chain' && <span className="ml-1.5 text-xs text-muted">{c.branchCount} şube</span>}
+                  {c.typeName && <div className="mt-0.5 text-xs text-muted">{c.typeName}</div>}
                 </td>
                 <td className="text-xs text-muted">{c.billable ? (c.taxId ? `VKN ${c.taxId}` : <span className="text-warn">Vergi no eksik</span>) : 'Merkeze'}</td>
                 <td className="text-sm">{c.city ?? '—'}</td>
@@ -123,7 +124,7 @@ export function CustomersPage() {
             ))}
           </tbody>
         </table>
-        {data && !rows.length && <Empty>Müşteri yok. Önce zinciri, sonra şubelerini ekleyin; zincirsiz kafeler için “+ Tek kafe”.</Empty>}
+        {data && !rows.length && <Empty>Müşteri yok. Önce zinciri, sonra şubelerini ekleyin; zincirsiz işletmeler için “+ Tek şube”.</Empty>}
       </div>
       {editing && (
         <CustomerEditor
@@ -146,6 +147,7 @@ export function CustomerEditor({ initial, chains, onClose, onSaved }: { initial:
     code: initial.code ?? null,
     name: initial.name ?? '',
     kind: initial.kind ?? 'single',
+    typeId: initial.typeId ?? null,
     parentId: initial.parentId ?? null,
     billTo: initial.billTo ?? 'parent',
     legalName: initial.legalName ?? null,
@@ -165,6 +167,12 @@ export function CustomerEditor({ initial, chains, onClose, onSaved }: { initial:
   });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const types = useLoad(() => api.customerTypes(), []);
+  // Yeni müşteride tür seçilmemişse ilk aktif tür (Kafe)
+  useEffect(() => {
+    const first = types.data?.find((t) => t.active);
+    if (first) setF((x) => (x.typeId ? x : { ...x, typeId: first.id }));
+  }, [types.data]);
   const set = <K extends keyof CustomerInput>(k: K, v: CustomerInput[K]) => setF((x) => ({ ...x, [k]: v }));
   const txt = (k: 'code' | 'name' | 'legalName' | 'taxId' | 'taxOffice' | 'address' | 'city' | 'contactName' | 'phone' | 'email' | 'note') => (
     <input className="input" value={f[k] ?? ''} onChange={(e) => set(k, e.target.value || (k === 'name' ? '' : null))} />
@@ -199,6 +207,21 @@ export function CustomerEditor({ initial, chains, onClose, onSaved }: { initial:
         </>
       }
     >
+      <div className="mb-4 grid grid-cols-3 gap-3">
+        <Field label="Müşteri türü" hint="Türleri Ayarlar'dan ekleyin">
+          <select className="input" value={f.typeId ?? ''} onChange={(e) => set('typeId', Number(e.target.value) || null)}>
+            {!f.typeId && <option value="">Seçin…</option>}
+            {(types.data ?? [])
+              .filter((t) => t.active || t.id === f.typeId)
+              .map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                  {t.active ? '' : ' (pasif)'}
+                </option>
+              ))}
+          </select>
+        </Field>
+      </div>
       <div className="mb-4 grid grid-cols-3 gap-2">
         {(['chain', 'branch', 'single'] as const).map((k) => (
           <button
@@ -209,7 +232,7 @@ export function CustomerEditor({ initial, chains, onClose, onSaved }: { initial:
             className={`rounded-xl border px-3 py-2.5 text-left text-sm ${f.kind === k ? 'border-brand bg-brand-soft' : 'border-line hover:bg-paper'} disabled:opacity-40`}
           >
             <div className="font-semibold">{KIND_LABEL[k]}</div>
-            <div className="text-xs text-muted">{k === 'chain' ? 'Merkez firma; şubeleri altında' : k === 'branch' ? 'Bir zincirin şubesi / franchise' : 'Zincirsiz bağımsız kafe'}</div>
+            <div className="text-xs text-muted">{k === 'chain' ? 'Merkez firma; şubeleri altında' : k === 'branch' ? 'Bir zincirin şubesi / franchise' : 'Zincirsiz bağımsız işletme'}</div>
           </button>
         ))}
       </div>
@@ -374,6 +397,7 @@ export function CustomerPage({ id }: { id: number }) {
         <div className="grid gap-4 lg:grid-cols-3">
           <div className="card p-4 text-sm">
             <h3 className="mb-2 font-semibold">İletişim</h3>
+            <Info k="Müşteri türü" v={c.typeName} />
             <Info k="Kod" v={c.code} />
             <Info k="İndirim" v={discountText(c)} />
             <Info k="Yetkili" v={c.contactName} />
@@ -442,7 +466,7 @@ export function CustomerPage({ id }: { id: number }) {
       )}
       {newBranch && (
         <CustomerEditor
-          initial={{ kind: 'branch', parentId: c.id, billTo: 'parent', city: c.city }}
+          initial={{ kind: 'branch', parentId: c.id, billTo: 'parent', city: c.city, typeId: c.typeId }}
           chains={(chains.data ?? []).filter((x) => x.kind === 'chain')}
           onClose={() => setNewBranch(false)}
           onSaved={() => {

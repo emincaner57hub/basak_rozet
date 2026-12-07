@@ -74,7 +74,7 @@ export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
     if (dup && dup.id !== id) throw fail(409, `Bu ürün kodu zaten kullanılıyor: ${dup.name}`);
     if (b.chainId) {
       const [c] = await db.query<{ kind: string }>('SELECT kind FROM customers WHERE id = $1', [b.chainId]);
-      if (!c || c.kind === 'branch') throw fail(400, 'Özel ürün bir zincire ya da tek kafeye bağlanabilir');
+      if (!c || c.kind === 'branch') throw fail(400, 'Özel ürün bir zincire ya da tek şubeye bağlanabilir');
     }
     const vals = [b.code, b.name, b.kind, b.category, b.description, b.unit, b.vatRate, b.kind === 'promo' ? null : (b.listPrice ?? null), b.chainId ?? null, b.minQty ?? null, b.image ?? null, b.active, b.kind === 'sale' && b.sellable];
     if (id) {
