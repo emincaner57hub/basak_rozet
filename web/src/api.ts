@@ -1,6 +1,8 @@
 /** Sunucu API'si: tipler ve çağrılar. Tutarlar kuruş. */
 
 export type CustomerKind = 'chain' | 'branch' | 'single';
+export type CustomerStatus = 'customer' | 'prospect';
+export const STATUS_LABEL: Record<CustomerStatus, string> = { customer: 'Müşteri', prospect: 'Müşteri adayı' };
 export interface Customer {
   id: number;
   code: string | null;
@@ -9,6 +11,8 @@ export interface Customer {
   /** Müşteri türü (Ayarlar › Müşteri türleri): Kafe, Veteriner, Yoga Stüdyosu… */
   typeId: number | null;
   typeName: string | null;
+  /** Müşteri ya da müşteri adayı (adaya ilk sipariş girilince müşteri olur) */
+  status: CustomerStatus;
   parentId: number | null;
   parentName: string | null;
   billTo: 'self' | 'parent';

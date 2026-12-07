@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, KIND_LABEL, type Customer, type CustomerInput } from '../api';
+import { api, KIND_LABEL, STATUS_LABEL, type Customer, type CustomerInput, type CustomerStatus } from '../api';
 import { Link, queryParam, useNav } from '../router';
 import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, Tabs, useLoad, useToast } from '../ui';
 import { formatTL, today, trDate } from '../money';
@@ -21,9 +21,25 @@ export function CustomersPage() {
     const t = queryParam(path, 'tur');
     return KIND_FILTERS.some(([k]) => k === t) ? (t as KindFilter) : 'all';
   });
+  const [status, setStatusState] = useState<CustomerStatus | ''>(() => {
+    const d = queryParam(path, 'durum');
+    return d === 'customer' || d === 'prospect' ? d : '';
+  });
+  // geri dönünce seçimler kalsın
+  const remember = (k: KindFilter, d: CustomerStatus | '') => {
+    const p = new URLSearchParams();
+    if (k !== 'all') p.set('tur', k);
+    if (d) p.set('durum', d);
+    const qs = p.toString();
+    history.replaceState(null, '', qs ? `/musteriler?${qs}` : '/musteriler');
+  };
   const setKind = (k: KindFilter) => {
     setKindState(k);
-    history.replaceState(null, '', k === 'all' ? '/musteriler' : `/musteriler?tur=${k}`); // geri dönünce seçim kalsın
+    remember(k, status);
+  };
+  const setStatus = (d: CustomerStatus | '') => {
+    setStatusState(d);
+    remember(kind, d);
   };
   const [q, setQ] = useState('');
   const [all, setAll] = useState(false);
@@ -34,7 +50,8 @@ export function CustomersPage() {
   const rows = useMemo(() => {
     const list = data ?? [];
     const s = q.trim().toLocaleLowerCase('tr');
-    const hit = (c: Customer) => !s || [c.name, c.code, c.taxId, c.city, c.parentName, c.typeName].some((x) => x?.toLocaleLowerCase('tr').includes(s));
+    const hit = (c: Customer) =>
+      (!status || c.status === status) && (!s || [c.name, c.code, c.taxId, c.city, c.parentName, c.typeName].some((x) => x?.toLocaleLowerCase('tr').includes(s)));
     // Tür seçiliyse düz liste (şubeler zincir adıyla)
     if (kind !== 'all') return list.filter((c) => c.kind === kind && hit(c)).map((c) => ({ c, depth: 0 }));
     const top = list.filter((c) => c.kind !== 'branch');
@@ -47,16 +64,24 @@ export function CustomersPage() {
       for (const k of kids) if (hit(k) || hit(t)) out.push({ c: k, depth: 1 });
     }
     return out;
-  }, [data, q, kind]);
+  }, [data, q, kind, status]);
   const stats = useMemo(() => {
     const l = data ?? [];
-    return { chains: l.filter((c) => c.kind === 'chain').length, branches: l.filter((c) => c.kind === 'branch').length, singles: l.filter((c) => c.kind === 'single').length };
-  }, [data]);
+    const st = l.filter((c) => !status || c.status === status);
+    return {
+      chains: st.filter((c) => c.kind === 'chain').length,
+      branches: st.filter((c) => c.kind === 'branch').length,
+      singles: st.filter((c) => c.kind === 'single').length,
+      total: st.length,
+      customers: l.filter((c) => c.status === 'customer').length,
+      prospects: l.filter((c) => c.status === 'prospect').length,
+    };
+  }, [data, status]);
 
   return (
     <Page
       title="Müşteriler"
-      subtitle={`${stats.chains} zincir · ${stats.branches} şube · ${stats.singles} tek şube`}
+      subtitle={`${stats.customers} müşteri · ${stats.prospects} müşteri adayı — ${stats.chains} zincir · ${stats.branches} şube · ${stats.singles} tek şube`}
       actions={
         <>
           <button className="btn" onClick={() => setEditing({ kind: 'chain' })}>
@@ -78,8 +103,22 @@ export function CustomersPage() {
             <button key={k} onClick={() => setKind(k)} className={`rounded-md px-3 py-1.5 text-sm ${kind === k ? 'bg-brand text-white' : 'text-muted'}`}>
               {l}
               <span className="ml-1 opacity-70">
-                {k === 'all' ? (data?.length ?? '') : k === 'single' ? stats.singles : k === 'chain' ? stats.chains : stats.branches}
+                {k === 'all' ? (data ? stats.total : '') : k === 'single' ? stats.singles : k === 'chain' ? stats.chains : stats.branches}
               </span>
+            </button>
+          ))}
+        </div>
+        <div className="flex rounded-lg border border-line bg-card p-0.5">
+          {(
+            [
+              ['', 'Hepsi', data?.length],
+              ['customer', 'Müşteriler', stats.customers],
+              ['prospect', 'Müşteri adayları', stats.prospects],
+            ] as const
+          ).map(([d, l, n]) => (
+            <button key={d} onClick={() => setStatus(d)} className={`rounded-md px-3 py-1.5 text-sm ${status === d ? 'bg-brand text-white' : 'text-muted'}`}>
+              {l}
+              <span className="ml-1 opacity-70">{n ?? ''}</span>
             </button>
           ))}
         </div>
@@ -114,6 +153,11 @@ export function CustomersPage() {
                 <td>
                   <Badge tone={c.kind === 'chain' ? 'brand' : 'muted'}>{c.kind === 'branch' && c.billTo === 'self' ? 'Franchise' : KIND_LABEL[c.kind]}</Badge>
                   {c.kind === 'chain' && <span className="ml-1.5 text-xs text-muted">{c.branchCount} şube</span>}
+                  {c.status === 'prospect' && (
+                    <span className="ml-1.5">
+                      <Badge tone="warn">Aday</Badge>
+                    </span>
+                  )}
                   {c.typeName && <div className="mt-0.5 text-xs text-muted">{c.typeName}</div>}
                 </td>
                 <td className="text-xs text-muted">{c.billable ? (c.taxId ? `VKN ${c.taxId}` : <span className="text-warn">Vergi no eksik</span>) : 'Merkeze'}</td>
@@ -148,6 +192,7 @@ export function CustomerEditor({ initial, chains, onClose, onSaved }: { initial:
     name: initial.name ?? '',
     kind: initial.kind ?? 'single',
     typeId: initial.typeId ?? null,
+    status: initial.status ?? (initial.id ? 'customer' : 'prospect'),
     parentId: initial.parentId ?? null,
     billTo: initial.billTo ?? 'parent',
     legalName: initial.legalName ?? null,
@@ -220,6 +265,20 @@ export function CustomerEditor({ initial, chains, onClose, onSaved }: { initial:
                 </option>
               ))}
           </select>
+        </Field>
+        <Field label="Durum" className="col-span-2" hint={f.status === 'prospect' ? 'İlk sipariş girilince otomatik müşteri olur' : undefined}>
+          <div className="flex gap-1.5">
+            {(['customer', 'prospect'] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => set('status', k)}
+                className={`btn flex-1 ${f.status === k ? 'border-brand bg-brand-soft font-semibold text-brand' : ''}`}
+              >
+                {STATUS_LABEL[k]}
+              </button>
+            ))}
+          </div>
         </Field>
       </div>
       <div className="mb-4 grid grid-cols-3 gap-2">
@@ -351,6 +410,7 @@ export function CustomerPage({ id }: { id: number }) {
         <span className="flex items-center gap-2">
           {c.name}
           <Badge tone="brand">{c.kind === 'branch' && c.billTo === 'self' ? 'Franchise' : KIND_LABEL[c.kind]}</Badge>
+          {c.status === 'prospect' && <Badge tone="warn">Müşteri adayı</Badge>}
           {!c.active && <Badge>Pasif</Badge>}
         </span>
       }
@@ -397,6 +457,7 @@ export function CustomerPage({ id }: { id: number }) {
         <div className="grid gap-4 lg:grid-cols-3">
           <div className="card p-4 text-sm">
             <h3 className="mb-2 font-semibold">İletişim</h3>
+            <Info k="Durum" v={STATUS_LABEL[c.status]} />
             <Info k="Müşteri türü" v={c.typeName} />
             <Info k="Kod" v={c.code} />
             <Info k="İndirim" v={discountText(c)} />
@@ -466,7 +527,7 @@ export function CustomerPage({ id }: { id: number }) {
       )}
       {newBranch && (
         <CustomerEditor
-          initial={{ kind: 'branch', parentId: c.id, billTo: 'parent', city: c.city, typeId: c.typeId }}
+          initial={{ kind: 'branch', parentId: c.id, billTo: 'parent', city: c.city, typeId: c.typeId, status: c.status }}
           chains={(chains.data ?? []).filter((x) => x.kind === 'chain')}
           onClose={() => setNewBranch(false)}
           onSaved={() => {

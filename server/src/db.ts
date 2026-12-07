@@ -464,6 +464,11 @@ const MIGRATIONS: string[] = [
   ALTER TABLE customers ADD COLUMN type_id INTEGER REFERENCES customer_types(id);
   UPDATE customers SET type_id = (SELECT id FROM customer_types WHERE name = 'Kafe');
   `,
+  // 10 — Müşteri / Müşteri adayı (SpinLoud'daki gibi). Mevcut kayıtların hepsi müşteri.
+  //      Adaya ilk sipariş girilince müşteriye döner.
+  `
+  ALTER TABLE customers ADD COLUMN status TEXT NOT NULL DEFAULT 'customer' CHECK (status IN ('customer','prospect'));
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {

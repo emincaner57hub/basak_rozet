@@ -63,6 +63,19 @@ describe('Başak Rozet akışı', () => {
     expect(after.some((t) => t.name === 'Pet Shop')).toBe(false);
   });
 
+  it('müşteri adayı: varsayılan müşteri, aday kaydı, ilk siparişte müşteriye döner', async () => {
+    const s = await setup();
+    expect((await req('GET', `/api/customers/${s.solo.id}`)).status).toBe('customer');
+    const chain = await req('POST', '/api/customers', { name: 'Aday Zincir', kind: 'chain', status: 'prospect' });
+    const br = await req('POST', '/api/customers', { name: 'Aday Şube', kind: 'branch', parentId: chain.id, billTo: 'parent', status: 'prospect' });
+    // düzenlemede durum verilmezse değişmez
+    await req('PUT', `/api/customers/${br.id}`, { name: 'Aday Şube 2', kind: 'branch', parentId: chain.id, billTo: 'parent' });
+    expect((await req('GET', `/api/customers/${br.id}`)).status).toBe('prospect');
+    await req('POST', '/api/orders', { customerId: br.id, date: '2026-10-22', channel: 'phone', lines: [{ productId: s.a.id, qty: 1 }] });
+    expect((await req('GET', `/api/customers/${br.id}`)).status).toBe('customer');
+    expect((await req('GET', `/api/customers/${chain.id}`)).status).toBe('customer');
+  });
+
   it('müşteri portalı: satın almacı kodu, atanan şubeler, sipariş ve gelen siparişler', async () => {
     const s = await setup();
     await req('PUT', `/api/customers/${s.chain.id}/prices/${s.a.id}`, { price: 5500 });
