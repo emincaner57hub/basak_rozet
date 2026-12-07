@@ -56,6 +56,11 @@ export async function createOrder(q: Queryable, b: z.infer<typeof orderSchema>, 
   for (const [i, l] of lines.entries()) {
     await q.query('INSERT INTO order_lines(order_id, product_id, qty, unit_price, sort) VALUES ($1,$2,$3,$4,$5)', [id, l.productId, l.qty, l.unitPrice, i]);
   }
+  // Müşteri adayı ilk siparişiyle müşteri olur (şubeyse bağlı olduğu zincir de)
+  await q.query(
+    `UPDATE customers SET status = 'customer' WHERE status = 'prospect' AND (id = $1 OR id = (SELECT parent_id FROM customers WHERE id = $1))`,
+    [b.customerId],
+  );
   return { id, no };
 }
 

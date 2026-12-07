@@ -120,6 +120,8 @@ const customerSchema = z
     kind: z.enum(['chain', 'branch', 'single']),
     /** Müşteri türü (Ayarlar › Müşteri türleri); boşsa sıradaki ilk aktif tür (Kafe) */
     typeId: z.number().int().positive().nullish(),
+    /** Müşteri ya da müşteri adayı; düzenlemede verilmezse değişmez, yeni kayıtta müşteri */
+    status: z.enum(['customer', 'prospect']).optional(),
     parentId: z.number().int().positive().nullish(),
     billTo: z.enum(['self', 'parent']).default('self'),
     legalName: optText(200),
@@ -153,6 +155,7 @@ const mapCustomer = (r: Row) => ({
   kind: r.kind,
   typeId: r.type_id ?? null,
   typeName: r.type_name ?? null,
+  status: r.status ?? 'customer',
   parentId: r.parent_id,
   parentName: r.parent_name ?? null,
   billTo: r.bill_to,
@@ -233,6 +236,11 @@ export function registerCustomers(app: FastifyInstance, { db }: { db: Db }) {
           : await q.query<{ id: number }>('SELECT id FROM customer_types WHERE active ORDER BY sort, id LIMIT 1');
         typeId = t?.id ?? null;
       }
+      let status = b.status;
+      if (!status) {
+        const [cur] = id ? await q.query<{ status: 'customer' | 'prospect' }>('SELECT status FROM customers WHERE id = $1', [id]) : [];
+        status = cur?.status ?? 'customer';
+      }
       if (id) {
         const [cur] = await q.query<{ kind: string }>('SELECT kind FROM customers WHERE id = $1', [id]);
         if (!cur) throw fail(404, 'Müşteri bulunamadı');
@@ -242,20 +250,20 @@ export function registerCustomers(app: FastifyInstance, { db }: { db: Db }) {
       }
       const vals = [
         b.code, b.name, b.kind, b.parentId ?? null, b.billTo, b.legalName, b.taxId, b.taxOffice, b.address, b.city, b.contactName,
-        b.phone, b.email, b.paymentDays, b.openingBalance, b.openingDate ?? null, b.note, b.active, b.discount, typeId,
+        b.phone, b.email, b.paymentDays, b.openingBalance, b.openingDate ?? null, b.note, b.active, b.discount, typeId, status,
       ];
       if (id) {
         await q.query(
           `UPDATE customers SET code=$1, name=$2, kind=$3, parent_id=$4, bill_to=$5, legal_name=$6, tax_id=$7, tax_office=$8, address=$9, city=$10,
-             contact_name=$11, phone=$12, email=$13, payment_days=$14, opening_balance=$15, opening_date=$16, note=$17, active=$18, discount=$19, type_id=$20 WHERE id=$21`,
+             contact_name=$11, phone=$12, email=$13, payment_days=$14, opening_balance=$15, opening_date=$16, note=$17, active=$18, discount=$19, type_id=$20, status=$21 WHERE id=$22`,
           [...vals, id],
         );
         return { id };
       }
       const [r] = await q.query<{ id: number }>(
         `INSERT INTO customers(code, name, kind, parent_id, bill_to, legal_name, tax_id, tax_office, address, city, contact_name, phone, email,
-           payment_days, opening_balance, opening_date, note, active, discount, type_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,
+           payment_days, opening_balance, opening_date, note, active, discount, type_id, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
         vals,
       );
       return r;
