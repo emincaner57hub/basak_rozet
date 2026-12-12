@@ -24,7 +24,7 @@ const NAV: { to: string; label: string; icon: string; group?: string }[] = [
   { to: '/tahsilat', label: 'Tahsilat', icon: '⇩', group: 'Satış' },
   { to: '/e-fatura', label: 'e-Fatura (EDM)', icon: '⇄', group: 'Satış' },
   { to: '/tedarikciler', label: 'Tedarikçi cari', icon: '⇧', group: 'Kayıtlar' },
-  { to: '/musteriler', label: 'Müşteriler', icon: '☕', group: 'Kayıtlar' },
+  { to: '/musteriler', label: 'Müşteri ve Adaylar', icon: '☕', group: 'Kayıtlar' },
   { to: '/urunler', label: 'Ürünler ve stok', icon: '✪', group: 'Kayıtlar' },
   { to: '/alimlar', label: 'Alımlar', icon: '✈', group: 'Kayıtlar' },
   { to: '/raporlar', label: 'Raporlar', icon: '▤', group: 'Analiz' },

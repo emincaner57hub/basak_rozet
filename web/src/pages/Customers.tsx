@@ -25,11 +25,20 @@ export function CustomersPage() {
     const d = queryParam(path, 'durum');
     return d === 'customer' || d === 'prospect' ? d : '';
   });
+  // Müşteri türü (Ayarlar'dan): çoklu seçim; 0 = türü girilmemiş
+  const [types, setTypesState] = useState<number[]>(() =>
+    (queryParam(path, 'mt') ?? '')
+      .split(',')
+      .filter(Boolean)
+      .map(Number)
+      .filter((n) => Number.isFinite(n)),
+  );
   // geri dönünce seçimler kalsın
-  const remember = (k: KindFilter, d: CustomerStatus | '') => {
+  const remember = (k: KindFilter, d: CustomerStatus | '', mt: number[] = types) => {
     const p = new URLSearchParams();
     if (k !== 'all') p.set('tur', k);
     if (d) p.set('durum', d);
+    if (mt.length) p.set('mt', mt.join(','));
     const qs = p.toString();
     history.replaceState(null, '', qs ? `/musteriler?${qs}` : '/musteriler');
   };
@@ -41,6 +50,11 @@ export function CustomersPage() {
     setStatusState(d);
     remember(kind, d);
   };
+  const setTypes = (mt: number[]) => {
+    setTypesState(mt);
+    remember(kind, status, mt);
+  };
+  const typeList = useLoad(() => api.customerTypes(), []);
   const [q, setQ] = useState('');
   const [all, setAll] = useState(false);
   const [editing, setEditing] = useState<Partial<Customer> | null>(null);
@@ -50,8 +64,11 @@ export function CustomersPage() {
   const rows = useMemo(() => {
     const list = data ?? [];
     const s = q.trim().toLocaleLowerCase('tr');
+    const typeOk = (c: Customer) => !types.length || types.includes(c.typeId ?? 0);
     const hit = (c: Customer) =>
-      (!status || c.status === status) && (!s || [c.name, c.code, c.taxId, c.city, c.parentName, c.typeName].some((x) => x?.toLocaleLowerCase('tr').includes(s)));
+      (!status || c.status === status) &&
+      typeOk(c) &&
+      (!s || [c.name, c.code, c.taxId, c.city, c.parentName, c.typeName].some((x) => x?.toLocaleLowerCase('tr').includes(s)));
     // Tür seçiliyse düz liste (şubeler zincir adıyla)
     if (kind !== 'all') return list.filter((c) => c.kind === kind && hit(c)).map((c) => ({ c, depth: 0 }));
     const top = list.filter((c) => c.kind !== 'branch');
@@ -64,7 +81,7 @@ export function CustomersPage() {
       for (const k of kids) if (hit(k) || hit(t)) out.push({ c: k, depth: 1 });
     }
     return out;
-  }, [data, q, kind, status]);
+  }, [data, q, kind, status, types]);
   const stats = useMemo(() => {
     const l = data ?? [];
     const st = l.filter((c) => !status || c.status === status);
@@ -80,7 +97,7 @@ export function CustomersPage() {
 
   return (
     <Page
-      title="Müşteriler"
+      title="Müşteri ve Adaylar"
       subtitle={`${stats.customers} müşteri · ${stats.prospects} müşteri adayı — ${stats.chains} zincir · ${stats.branches} şube · ${stats.singles} tek şube`}
       actions={
         <>
@@ -122,6 +139,14 @@ export function CustomersPage() {
             </button>
           ))}
         </div>
+        <TypeFilter
+          options={[
+            ...(typeList.data ?? []).filter((t) => t.active || types.includes(t.id)).map((t) => ({ id: t.id, name: t.name, n: data?.filter((c) => c.typeId === t.id).length ?? 0 })),
+            { id: 0, name: 'Türü girilmemiş', n: data?.filter((c) => !c.typeId).length ?? 0 },
+          ]}
+          value={types}
+          onChange={setTypes}
+        />
         <input className="input max-w-xs" placeholder="Ad, kod, vergi no, şehir…" value={q} onChange={(e) => setQ(e.target.value)} />
         <label className="flex items-center gap-2 text-sm text-muted">
           <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Pasifleri göster
@@ -405,7 +430,7 @@ export function CustomerPage({ id }: { id: number }) {
   ];
   return (
     <Page
-      back={<Link to="/musteriler">‹ Müşteriler</Link>}
+      back={<Link to="/musteriler">‹ Müşteri ve Adaylar</Link>}
       title={
         <span className="flex items-center gap-2">
           {c.name}
@@ -759,5 +784,50 @@ function PctInput({ value, onChange }: { value: number; onChange: (v: number) =>
       }}
       className={`input tabular text-right ${bad ? 'border-bad' : ''}`}
     />
+  );
+}
+
+/** Müşteri türü süzgeci: çoktan seçmeli açılır liste (hiçbiri seçili değilse hepsi) */
+function TypeFilter({ options, value, onChange }: { options: { id: number; name: string; n: number }[]; value: number[]; onChange: (v: number[]) => void }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest('[data-typefilter]')) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  const names = options.filter((o) => value.includes(o.id)).map((o) => o.name);
+  const label = !value.length ? 'Müşteri türü: hepsi' : names.length <= 2 ? `Tür: ${names.join(', ')}` : `Tür: ${names.length} seçili`;
+  const toggle = (id: number) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+  return (
+    <div className="relative" data-typefilter>
+      <button className={`btn ${value.length ? 'border-brand text-brand' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open}>
+        {label} <span className="opacity-60">▾</span>
+      </button>
+      {open && (
+        <div className="absolute left-0 top-full z-30 mt-1 w-64 rounded-xl border border-line bg-card p-2 shadow-lg">
+          <div className="max-h-72 overflow-y-auto">
+            {options.map((o) => (
+              <label key={o.id} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-paper">
+                <input type="checkbox" checked={value.includes(o.id)} onChange={() => toggle(o.id)} />
+                <span className={`flex-1 ${o.id === 0 ? 'text-muted' : ''}`}>{o.name}</span>
+                <span className="text-xs text-muted">{o.n}</span>
+              </label>
+            ))}
+            {options.length <= 1 && <p className="px-2 py-1.5 text-sm text-muted">Müşteri türleri Ayarlar'dan eklenir.</p>}
+          </div>
+          <div className="mt-1 flex justify-between border-t border-line pt-2">
+            <button className="btn btn-sm" onClick={() => onChange([])} disabled={!value.length}>
+              Temizle
+            </button>
+            <button className="btn btn-sm btn-primary" onClick={() => setOpen(false)}>
+              Tamam
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
