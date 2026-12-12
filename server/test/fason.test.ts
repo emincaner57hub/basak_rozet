@@ -1,0 +1,87 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { ensureAdmin } from '../src/auth.js';
+import { openDb, todayTr, type Db } from '../src/db.js';
+
+/** Fason golf t-shirt: model + varyantlar, maliyet kartı (dövizli kumaş), fason parti → stok maliyeti, kâr */
+let db: Db;
+let app: ReturnType<typeof buildApp>;
+let cookie = '';
+async function req<T = any>(method: string, url: string, payload?: object): Promise<T> {
+  const r = await app.inject({ method: method as any, url, payload, headers: { cookie } });
+  if (r.statusCode >= 400) throw Object.assign(new Error(r.body), { status: r.statusCode });
+  return r.json() as T;
+}
+
+beforeAll(async () => {
+  db = await openDb();
+  await ensureAdmin(db, 'a@b.c', 'sifre1234');
+  app = buildApp({ db, sessionSecret: 'x'.repeat(32) });
+  const r = await app.inject({ method: 'POST', url: '/api/login', payload: { email: 'a@b.c', password: 'sifre1234' } });
+  cookie = r.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  // bugünün kurları (TCMB yerine)
+  await db.query("INSERT INTO fx_rates(date, currency, unit, forex_buying, forex_selling) VALUES ($1,'USD',1,40,40.1),($1,'EUR',1,45,45.1)", [todayTr()]);
+});
+afterAll(async () => app.close());
+
+describe('fason ürün', () => {
+  it('model, varyant, maliyet kartı, fason parti, kâr', async () => {
+    const v = await req('POST', '/api/models/variants', {
+      model: 'Golf T-shirt', codePrefix: 'gt', colors: ['Beyaz', 'Lacivert'], sizes: ['S', 'M'], category: 'Tekstil', listPrice: 90000, exportPrice: 30, exportCurrency: 'USD',
+    });
+    expect(v.created).toEqual(['GT-BEYAZ-S', 'GT-BEYAZ-M', 'GT-LACIVERT-S', 'GT-LACIVERT-M']);
+    expect((await req('POST', '/api/models/variants', { model: 'Golf T-shirt', codePrefix: 'GT', colors: ['Beyaz'], sizes: ['S', 'L'] })).skipped).toEqual(['GT-BEYAZ-S']);
+    const prods = await req<any[]>('GET', '/api/products');
+    const ws = prods.find((p) => p.code === 'GT-BEYAZ-S');
+    expect(ws).toMatchObject({ model: 'Golf T-shirt', variant: 'Beyaz / S', source: 'fason', sellable: false, exportPrice: 30, exportCurrency: 'USD' });
+
+    // Maliyet kartı: kumaş 1,2 m × 5 USD = 240 ₺; logo 30; şerit 0,5 m × 10 = 5; işçilik 80; kargo 15; ihracat 1 USD = 40
+    const rc = await req('PUT', '/api/models/recipe', {
+      model: 'Golf T-shirt',
+      items: [
+        { stage: 'production', type: 'fabric', name: 'Kumaş', qty: 1.2, unit: 'metre', unitPrice: 5, currency: 'USD' },
+        { stage: 'production', type: 'logo', name: 'Logo', qty: 1, unit: 'adet', unitPrice: 30, currency: 'TRY' },
+        { stage: 'production', type: 'ribbon', name: 'Şerit', qty: 0.5, unit: 'metre', unitPrice: 10, currency: 'TRY' },
+        { stage: 'production', type: 'labor', name: 'İşçilik', qty: 1, unit: 'adet', unitPrice: 80, currency: 'TRY' },
+        { stage: 'delivery', type: 'cargo', name: 'Kargo', qty: 1, unit: 'adet', unitPrice: 15, currency: 'TRY' },
+        { stage: 'export', type: 'export', name: 'İhracat', qty: 1, unit: 'adet', unitPrice: 1, currency: 'USD' },
+      ],
+    });
+    expect(rc.totals.atWorkshop).toBe(35500); // 355 ₺
+    expect(rc.totals.domestic).toBe(37000); // + kargo 15
+    expect(rc.totals.abroad).toBe(41000); // + ihracat 40
+    expect(rc.totals.abroadUsd).toBeCloseTo(10.25, 2);
+    const vw = rc.variants.find((x: any) => x.code === 'GT-BEYAZ-S');
+    expect(vw.domesticMargin).toBeCloseTo((900 - 370) / 900, 3);
+    expect(vw.exportTry).toBe(120000);
+    expect(vw.exportMargin).toBeCloseTo((1200 - 410) / 1200, 3);
+    expect((await req<any[]>('GET', '/api/models')).find((m) => m.model === 'Golf T-shirt')).toMatchObject({ variants: 5, items: 6, domestic: 37000 });
+
+    // Fason parti: 100 adet (60 + 40); gerçek faturalar: kumaş 600 USD (×40 = 24.000 ₺), logo 3.000, işçilik 8.500, kargo 1.500
+    const workshop = await req('POST', '/api/suppliers', { name: 'Atölye Yıldız', kind: 'workshop' });
+    const ids = Object.fromEntries(prods.map((p) => [p.code, p.id]));
+    const lot = await req('POST', '/api/lots', {
+      date: todayTr(), supplierId: workshop.id, kind: 'fason', currency: 'TRY', fxRate: 1, allocation: 'qty',
+      lines: [{ productId: ids['GT-BEYAZ-S'], qty: 60, unitPriceFx: 0 }, { productId: ids['GT-LACIVERT-M'], qty: 40, unitPriceFx: 0 }],
+      costs: [
+        { type: 'fabric', description: 'Kumaş 120 m', amount: 2400000, currency: 'USD', amountFx: 600, fxRate: 40 },
+        { type: 'logo', amount: 300000 },
+        { type: 'labor', description: 'Kesim, dikim, düğme', amount: 850000 },
+        { type: 'cargo', amount: 150000 },
+      ],
+    });
+    const d = await req('GET', `/api/lots/${lot.id}`);
+    expect(d.kind).toBe('fason');
+    expect(d.costs[0]).toMatchObject({ type: 'fabric', currency: 'USD' });
+    expect(Number(d.costs[0].amountFx)).toBe(600);
+    expect(d.lines.map((l: any) => Math.round(l.unitCost))).toEqual([37000, 37000]); // 37.000 ₺ / 100 adet = 370 ₺
+    await req('POST', `/api/lots/${lot.id}/receive`, { date: todayTr() });
+    const after = (await req('GET', '/api/models/recipe?model=' + encodeURIComponent('Golf T-shirt'))).variants.find((x: any) => x.code === 'GT-BEYAZ-S');
+    expect(after).toMatchObject({ onHand: 60 });
+    expect(Number(after.avgCost)).toBeCloseTo(37000, 0);
+
+    // Model adı değişir: varyantlar ve kart birlikte
+    await req('POST', '/api/models/rename', { from: 'Golf T-shirt', to: 'Golf Polo' });
+    expect((await req('GET', '/api/models/recipe?model=Golf%20Polo')).items).toHaveLength(6);
+  });
+});

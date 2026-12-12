@@ -30,6 +30,11 @@ const productSchema = z.object({
     .nullish(),
   active: z.boolean().default(true),
   sellable: z.boolean().default(true), // müşteri portalında sipariş verilebilir
+  source: z.enum(['import', 'fason', 'local']).default('import'), // nereden: ithal / fason üretim / yerel alım
+  model: optText(80), // ürün ailesi, ör. "Golf T-shirt": maliyet kartı modele bağlı
+  variant: optText(80), // ör. "Beyaz / M"
+  exportPrice: z.number().min(0).nullish(), // ihracat birim fiyatı (döviz)
+  exportCurrency: z.enum(['USD', 'EUR', 'GBP']).nullish(),
 });
 
 const mapProduct = (r: Row) => ({
@@ -48,6 +53,11 @@ const mapProduct = (r: Row) => ({
   image: r.image ?? null,
   active: r.active,
   sellable: r.kind === 'sale' && r.sellable !== false,
+  source: r.source ?? 'import',
+  model: r.model ?? null,
+  variant: r.variant ?? null,
+  exportPrice: r.export_price == null ? null : Number(r.export_price),
+  exportCurrency: r.export_currency ?? null,
   avgCost: r.avg_cost,
   onHand: r.on_hand ?? 0,
   onOrder: r.on_order ?? 0,
@@ -62,7 +72,7 @@ export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
        FROM products p LEFT JOIN customers c ON c.id = p.chain_id
        WHERE ($1::boolean OR p.active) AND ($2::text IS NULL OR p.kind = $2)
          AND ($3::text IS NULL OR p.code ILIKE '%' || $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.category ILIKE '%' || $3 || '%')
-       ORDER BY p.kind DESC, p.category NULLS LAST, p.code`,
+       ORDER BY p.kind DESC, p.category NULLS LAST, p.model NULLS FIRST, p.code`,
       [q.all === '1', q.kind ?? null, q.q?.trim() || null],
     );
     return rows.map(mapProduct);
@@ -76,19 +86,22 @@ export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
       const [c] = await db.query<{ kind: string }>('SELECT kind FROM customers WHERE id = $1', [b.chainId]);
       if (!c || c.kind === 'branch') throw fail(400, 'Özel ürün bir zincire ya da tek şubeye bağlanabilir');
     }
-    const vals = [b.code, b.name, b.kind, b.category, b.description, b.unit, b.vatRate, b.kind === 'promo' ? null : (b.listPrice ?? null), b.chainId ?? null, b.minQty ?? null, b.image ?? null, b.active, b.kind === 'sale' && b.sellable];
+    const vals = [b.code, b.name, b.kind, b.category, b.description, b.unit, b.vatRate, b.kind === 'promo' ? null : (b.listPrice ?? null), b.chainId ?? null, b.minQty ?? null, b.image ?? null, b.active, b.kind === 'sale' && b.sellable,
+      b.source, b.model?.trim() || null, b.variant?.trim() || null, b.exportPrice ?? null, b.exportPrice != null ? (b.exportCurrency ?? 'USD') : null];
     if (id) {
       const r = await db.query(
-        `UPDATE products SET code=$1, name=$2, kind=$3, category=$4, description=$5, unit=$6, vat_rate=$7, list_price=$8, chain_id=$9, min_qty=$10, image=$11, active=$12, sellable=$13
-         WHERE id=$14 RETURNING id`,
+        `UPDATE products SET code=$1, name=$2, kind=$3, category=$4, description=$5, unit=$6, vat_rate=$7, list_price=$8, chain_id=$9, min_qty=$10, image=$11, active=$12, sellable=$13,
+             source=$14, model=$15, variant=$16, export_price=$17, export_currency=$18
+         WHERE id=$19 RETURNING id`,
         [...vals, id],
       );
       if (!r.length) throw fail(404, 'Ürün bulunamadı');
       return { id };
     }
     const [r] = await db.query<{ id: number }>(
-      `INSERT INTO products(code, name, kind, category, description, unit, vat_rate, list_price, chain_id, min_qty, image, active, sellable)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+      `INSERT INTO products(code, name, kind, category, description, unit, vat_rate, list_price, chain_id, min_qty, image, active, sellable,
+                            source, model, variant, export_price, export_currency)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
       vals,
     );
     return r;

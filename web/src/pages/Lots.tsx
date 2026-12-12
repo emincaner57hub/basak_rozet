@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, COST_LABEL, LOT_KIND, SUPPLIER_KIND, COST_TYPE_LABEL, type CostType, type LotDetail, type LotInput, type Supplier } from '../api';
-import { Link, useNav } from '../router';
+import { api, COST_LABEL, LOT_KIND, SUPPLIER_KIND, COST_TYPE_LABEL, RECIPE_TYPES, type CostType, type LotDetail, type LotInput, type Supplier } from '../api';
+import { Link, queryParam, useNav } from '../router';
 import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
 import { decText, fmtNum, formatTL, formatUnit, parseDec, today, trDate } from '../money';
 
@@ -190,7 +190,7 @@ function SupplierForm({ initial, onDone }: { initial: Partial<Supplier>; onDone:
 }
 
 type L = { key: number; productId: number | null; qty: number | null; price: string };
-type C = { key: number; type: CostType; description: string; amount: number | null; supplierId: number | null };
+type C = { key: number; type: CostType; description: string; amount: number | null; supplierId: number | null; currency: string; fxText: string; rate: number | null };
 let n = 1;
 
 /** Parti formu ve detayı: kalemler + masraflar + canlı maliyet dağıtımı */
@@ -212,11 +212,53 @@ export function LotPage({ id }: { id: number | null }) {
     setLot(d);
     setH({ date: d.date, supplierId: d.supplierId, kind: d.kind, currency: d.currency, fx: decText(d.fxRate), allocation: d.allocation, expectedDate: d.expectedDate ?? '', note: d.note ?? '' });
     setLines(d.lines.map((l) => ({ key: n++, productId: l.productId, qty: l.qty, price: decText(l.unitPriceFx) })));
-    setCosts(d.costs.map((c) => ({ key: n++, type: c.type, description: c.description ?? '', amount: c.amount, supplierId: c.supplierId })));
+    setCosts(d.costs.map((c) => ({ key: n++, type: c.type, description: c.description ?? '', amount: c.amount, supplierId: c.supplierId, currency: c.currency ?? 'TRY', fxText: decText(c.amountFx == null ? null : Number(c.amountFx)), rate: c.fxRate == null ? null : Number(c.fxRate) })));
   };
   useEffect(() => {
     if (id) api.lot(id).then(load, (e) => setErr(e.message));
   }, [id]);
+
+  // Modelden fason partisi: /alimlar/yeni?model=… → varyant satırları + maliyet kartından masraflar
+  const { path } = useNav();
+  const fromModel = !id ? queryParam(path, 'model') : null;
+  const [recipe, setRecipe] = useState<Awaited<ReturnType<typeof api.modelRecipe>> | null>(null);
+  useEffect(() => {
+    if (!fromModel) return;
+    api.modelRecipe(fromModel).then((r) => {
+      setRecipe(r);
+      setH((x) => ({ ...x, kind: 'fason', currency: 'TRY', fx: '1', allocation: 'qty', note: `${fromModel} üretimi` }));
+      setLines(r.variants.filter((v) => v.active).map((v) => ({ key: n++, productId: v.id, qty: null, price: '0' })));
+    }, (e) => setErr(e.message));
+  }, [fromModel]);
+  function fillFromRecipe() {
+    if (!recipe) return;
+    const qty = lines.reduce((t, l) => t + (l.productId ? (l.qty ?? 0) : 0), 0);
+    if (!qty) return setErr('Önce adetleri girin; kart tutarları toplam adetle çarpılır.');
+    setErr('');
+    setCosts(
+      recipe.items
+        .filter((i) => i.stage !== 'export')
+        .map((i) => {
+          const rate = recipe.fx[i.currency]?.rate ?? null;
+          const fxAmt = i.currency === 'TRY' ? null : Math.round(i.qty * i.unitPrice * qty * 100) / 100;
+          return {
+            key: n++, type: i.type as CostType, description: `${i.name} (${decText(i.qty)} ${i.unit} × ${fmtNum(qty)})`, supplierId: i.supplierId,
+            currency: i.currency, fxText: decText(fxAmt), rate,
+            amount: rate == null ? null : Math.round(i.qty * i.unitPrice * rate * qty * 100),
+          };
+        }),
+    );
+  }
+  async function setCostCurrency(key: number, currency: string) {
+    const r = currency === 'TRY' ? { rate: 1 } : await api.fxRate(currency, h.date).catch(() => ({ rate: null }));
+    setCosts((cs) =>
+      cs.map((x) => {
+        if (x.key !== key) return x;
+        const fxAmt = parseDec(x.fxText);
+        return { ...x, currency, rate: r.rate, amount: currency !== 'TRY' && fxAmt != null && r.rate ? Math.round(fxAmt * r.rate * 100) : x.amount };
+      }),
+    );
+  }
 
   const fx = h.currency === 'TRY' ? 1 : (parseDec(h.fx) ?? 0);
   const calc = useMemo(() => {
@@ -249,7 +291,12 @@ export function LotPage({ id }: { id: number | null }) {
         expectedDate: h.expectedDate || null,
         note: h.note || null,
         lines: lines.filter((l) => l.productId && l.qty).map((l) => ({ productId: l.productId!, qty: l.qty!, unitPriceFx: parseDec(l.price) ?? 0 })),
-        costs: costs.filter((c) => c.amount).map((c) => ({ type: c.type, description: c.description || null, amount: c.amount!, supplierId: c.supplierId, date: null })),
+        costs: costs
+          .filter((c) => c.amount)
+          .map((c) => ({
+            type: c.type, description: c.description || null, amount: c.amount!, supplierId: c.supplierId, date: null,
+            currency: c.currency, amountFx: c.currency === 'TRY' ? null : parseDec(c.fxText), fxRate: c.currency === 'TRY' ? null : c.rate,
+          })),
       };
       const r = await api.saveLot(id, body);
       toast(lot?.status === 'received' ? 'Kaydedildi; stok maliyetleri yeniden hesaplandı' : 'Parti kaydedildi');
@@ -308,7 +355,7 @@ export function LotPage({ id }: { id: number | null }) {
             value={h.kind}
             onChange={(e) => {
               const kind = e.target.value as LotInput['kind'];
-              setH({ ...h, kind, currency: kind === 'import' ? h.currency : 'TRY', allocation: kind === 'import' ? 'value' : h.allocation });
+              setH({ ...h, kind, currency: kind === 'import' ? h.currency : 'TRY', allocation: kind === 'import' ? 'value' : kind === 'fason' ? 'qty' : h.allocation });
             }}
           >
             {(Object.keys(LOT_KIND) as LotInput['kind'][]).map((k) => (
@@ -414,10 +461,10 @@ export function LotPage({ id }: { id: number | null }) {
             <table className="tbl">
               <thead>
                 <tr>
-                  <th className="w-56">Tür</th>
+                  <th className="w-44">Tür</th>
                   <th>Açıklama</th>
-                  <th className="w-44">Kime ödendi</th>
-                  <th className="w-36 text-right">Tutar</th>
+                  <th className="w-36">Kime ödendi</th>
+                  <th className="text-right">Tutar (₺)</th>
                   <th />
                 </tr>
               </thead>
@@ -434,7 +481,7 @@ export function LotPage({ id }: { id: number | null }) {
                       </select>
                     </td>
                     <td>
-                      <input className="input" value={c.description} onChange={(e) => setCosts((cs) => cs.map((x) => (x.key === c.key ? { ...x, description: e.target.value } : x)))} />
+                      <input className="input min-w-[9rem]" value={c.description} onChange={(e) => setCosts((cs) => cs.map((x) => (x.key === c.key ? { ...x, description: e.target.value } : x)))} />
                     </td>
                     <td>
                       <SearchSelect
@@ -446,7 +493,39 @@ export function LotPage({ id }: { id: number | null }) {
                       />
                     </td>
                     <td>
-                      <MoneyInput value={c.amount} onChange={(v) => setCosts((cs) => cs.map((x) => (x.key === c.key ? { ...x, amount: v } : x)))} />
+                      <div className="flex gap-1">
+                        <select className="input w-16 shrink-0 px-1" aria-label="Para birimi" value={c.currency} onChange={(e) => setCostCurrency(c.key, e.target.value)}>
+                          {['TRY', 'USD', 'EUR', 'GBP', 'CNY'].map((x) => (
+                            <option key={x}>{x}</option>
+                          ))}
+                        </select>
+                        {c.currency !== 'TRY' && (
+                          <input
+                            className="input tabular w-20 shrink-0 text-right"
+                            inputMode="decimal"
+                            aria-label="Döviz tutarı"
+                            placeholder={c.currency}
+                            value={c.fxText}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              const a = parseDec(v);
+                              setCosts((cs) => cs.map((x) => (x.key === c.key ? { ...x, fxText: v, amount: a != null && x.rate ? Math.round(a * x.rate * 100) : x.amount } : x)));
+                            }}
+                          />
+                        )}
+                        {(c.currency === 'TRY' || !c.rate) && <MoneyInput className="min-w-[7rem]" value={c.amount} onChange={(v) => setCosts((cs) => cs.map((x) => (x.key === c.key ? { ...x, amount: v } : x)))} />}
+                      </div>
+                      {c.currency !== 'TRY' && (
+                        <div className="mt-0.5 text-right text-[11px] text-muted">
+                          {c.rate ? (
+                            <>
+                              = <span className="font-semibold text-ink">{formatTL(c.amount)}</span> · kur {fmtNum(c.rate, 4)}
+                            </>
+                          ) : (
+                            'kur yok: ₺ tutarı elle girin'
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="w-10 text-right">
                       <button className="px-1 text-lg text-bad" aria-label="Masrafı sil" onClick={() => setCosts((cs) => cs.filter((x) => x.key !== c.key))}>
@@ -458,14 +537,19 @@ export function LotPage({ id }: { id: number | null }) {
               </tbody>
             </table>
             <div className="flex flex-wrap gap-2 p-3">
-              {(['freight', 'customs_duty', 'broker', 'cargo', 'import_vat', 'other'] as CostType[]).map((t) => (
-                <button key={t} className="btn btn-sm" onClick={() => setCosts((cs) => [...cs, { key: n++, type: t, description: '', amount: null, supplierId: null }])}>
+              {(h.kind === 'fason' ? [...new Set([...RECIPE_TYPES.filter((x) => x.stage !== 'export').map((x) => x.type), 'other' as CostType])] : (['freight', 'customs_duty', 'broker', 'cargo', 'import_vat', 'other'] as CostType[])).map((t) => (
+                <button key={t} className="btn btn-sm" onClick={() => setCosts((cs) => [...cs, { key: n++, type: t, description: '', amount: null, supplierId: null, currency: 'TRY', fxText: '', rate: 1 }])}>
                   + {COST_LABEL[t].replace(' (maliyete girmez)', '')}
                 </button>
               ))}
             </div>
           </div>
-          <p className="mt-2 text-xs text-muted">İthalatta ödenen KDV indirilebildiği için maliyete eklenmez; kayıt için girilir. Gümrük vergisi, broker ve navlun maliyete dağıtılır.</p>
+          {recipe && (
+            <button className="btn btn-sm mt-2" onClick={fillFromRecipe} title="Maliyet kartındaki üretim + kargo kalemleri × toplam adet">
+              Maliyet kartından doldur ({recipe.model})
+            </button>
+          )}
+          <p className="mt-2 text-xs text-muted">{h.kind === 'fason' ? 'Fason üretimde ürün satırlarının birim fiyatı 0 bırakılır; kumaş, logo, şerit, işçilik ve kargo adede göre dağıtılarak birim maliyet olur. Döviz faturalar TCMB kuruyla TL\'ye çevrilir.' : ''} İthalatta ödenen KDV indirilebildiği için maliyete eklenmez; kayıt için girilir. Gümrük vergisi, broker ve navlun maliyete dağıtılır.</p>
         </div>
         <div className="space-y-3">
           <Stat label="Mal bedeli" value={formatTL(calc.goods)} sub={h.currency !== 'TRY' && fx ? `${fmtNum(calc.goods / 100 / fx, 2)} ${h.currency} × ${decText(fx)}` : undefined} />

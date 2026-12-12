@@ -1,0 +1,210 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Db, Queryable } from './db.js';
+import { todayTr } from './db.js';
+import { rateOn } from './fx.js';
+import { fail, optText, type Row } from './lib.js';
+
+/**
+ * Modeller (ürün aileleri) ve maliyet kartı (12.12.2026: fason golf t-shirt).
+ * - Model: "Golf T-shirt"; varyantlar renk × beden ayrı stok kalemi (GT-BEYAZ-M).
+ * - Maliyet kartı bir adedin kalemleri; aşamalar: üretim (kumaş, logo, şerit, işçilik, ambalaj) → teslim (kargo)
+ *   → ihracat (ihracat masrafı, yurt dışı nakliye, depo). Her kalem kendi para biriminde; TL karşılığı TCMB kuruyla.
+ * - Gerçek maliyet fason partiden (Alımlar → Fason üretim) gelir: gerçek faturalar adetlere dağıtılıp stoğa girer.
+ */
+export const STAGES = ['production', 'delivery', 'export'] as const;
+export const STAGE_OF: Record<string, (typeof STAGES)[number]> = {
+  fabric: 'production', logo: 'production', ribbon: 'production', labor: 'production', packaging: 'production', other: 'production',
+  cargo: 'delivery', export: 'export', freight: 'export', storage: 'export', customs_duty: 'export', broker: 'export',
+};
+const CURRENCIES = ['TRY', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'] as const;
+
+/** Golf t-shirt gibi yeni bir model için başlangıç kalemleri (tutarlar sıfır; doldurulacak) */
+export const TEMPLATE = [
+  { stage: 'production', type: 'fabric', name: 'Kumaş', qty: 1, unit: 'metre' },
+  { stage: 'production', type: 'logo', name: 'Logo (nakış / baskı)', qty: 1, unit: 'adet' },
+  { stage: 'production', type: 'ribbon', name: 'Şerit', qty: 1, unit: 'metre' },
+  { stage: 'production', type: 'labor', name: 'İşçilik (kesim, dikim, düğme)', qty: 1, unit: 'adet' },
+  { stage: 'delivery', type: 'cargo', name: 'Kargo (atölyeden depoya)', qty: 1, unit: 'adet' },
+  { stage: 'export', type: 'export', name: 'İhracat masrafı (gümrük müşaviri, belgeler)', qty: 1, unit: 'adet' },
+  { stage: 'export', type: 'freight', name: 'Yurt dışı nakliye', qty: 1, unit: 'adet' },
+  { stage: 'export', type: 'storage', name: 'Depo (yurt dışı)', qty: 1, unit: 'adet' },
+] as const;
+
+const itemSchema = z.object({
+  stage: z.enum(STAGES),
+  type: z.string().trim().min(1).max(20),
+  name: z.string().trim().min(1, 'Kalem adı girin').max(120),
+  qty: z.number().min(0).max(100000),
+  unit: z.string().trim().min(1).max(20).default('adet'),
+  unitPrice: z.number().min(0).max(1e9),
+  currency: z.enum(CURRENCIES).default('TRY'),
+  supplierId: z.number().int().positive().nullish(),
+});
+
+async function fxToday(q: Queryable, codes: string[], date = todayTr()) {
+  const out: Record<string, { rate: number; date: string } | null> = { TRY: { rate: 1, date } };
+  for (const c of new Set(codes)) if (c !== 'TRY') out[c] = await rateOn(q, c, date);
+  return out;
+}
+
+export async function recipe(q: Queryable, model: string) {
+  const items = (
+    await q.query<Row>(
+      `SELECT i.id, i.stage, i.type, i.name, i.qty, i.unit, i.unit_price "unitPrice", i.currency, i.supplier_id "supplierId", s.name "supplierName"
+       FROM cost_items i LEFT JOIN suppliers s ON s.id = i.supplier_id WHERE i.model = $1 ORDER BY i.sort, i.id`,
+      [model],
+    )
+  ).map((r) => ({ ...r, stage: r.stage as string, currency: r.currency as string, qty: Number(r.qty), unitPrice: Number(r.unitPrice) }));
+  const variants = await q.query<Row>(
+    `SELECT p.id, p.code, p.name, p.variant, p.list_price "listPrice", p.export_price "exportPrice", p.export_currency "exportCurrency",
+            p.avg_cost "avgCost", p.active, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0) "onHand"
+     FROM products p WHERE p.model = $1 ORDER BY p.id`,
+    [model],
+  );
+  const fx = await fxToday(q, [...items.map((i) => i.currency as string), ...variants.map((v) => (v.exportCurrency as string) ?? 'TRY'), 'USD', 'EUR']);
+  const missing = [...new Set(items.filter((i) => !fx[i.currency as string]).map((i) => i.currency as string))];
+  // kalem başına TL (kuruş) ve aşama toplamları
+  const lines = items.map((i) => {
+    const r = fx[i.currency as string]?.rate ?? null;
+    return { ...i, try: r == null ? null : Math.round(i.qty * i.unitPrice * r * 100) };
+  });
+  const stage = Object.fromEntries(STAGES.map((s) => [s, lines.filter((l) => l.stage === s).reduce((t, l) => t + (l.try ?? 0), 0)])) as Record<(typeof STAGES)[number], number>;
+  const atWorkshop = stage.production;
+  const domestic = stage.production + stage.delivery; // depoya giriş (Türkiye)
+  const abroad = domestic + stage.export; // yurt dışı teslim
+  const inFx = (kurus: number, c: string) => (fx[c] ? kurus / 100 / fx[c]!.rate : null);
+  return {
+    model,
+    items: lines,
+    fx,
+    missingFx: missing,
+    totals: {
+      stage,
+      atWorkshop,
+      domestic,
+      abroad,
+      domesticUsd: inFx(domestic, 'USD'),
+      abroadUsd: inFx(abroad, 'USD'),
+      abroadEur: inFx(abroad, 'EUR'),
+    },
+    variants: variants.map((v) => {
+      const listPrice = v.listPrice == null ? null : Number(v.listPrice);
+      const exportPrice = v.exportPrice == null ? null : Number(v.exportPrice);
+      const ec = (v.exportCurrency as string) ?? 'USD';
+      const exportTry = exportPrice != null && fx[ec] ? Math.round(exportPrice * fx[ec]!.rate * 100) : null;
+      const actual = v.avgCost == null ? null : Number(v.avgCost); // gerçekleşen (stok ortalaması)
+      return {
+        ...v,
+        listPrice,
+        exportPrice,
+        exportCurrency: v.exportPrice == null ? null : ec,
+        avgCost: actual,
+        onHand: Number(v.onHand),
+        // yurt içi kâr: liste fiyatı − (gerçekleşen yoksa kart) Türkiye maliyeti
+        domesticMargin: listPrice != null && listPrice > 0 ? (listPrice - (actual ?? domestic)) / listPrice : null,
+        exportTry,
+        exportMargin: exportTry ? (exportTry - ((actual ?? domestic) + stage.export)) / exportTry : null,
+      };
+    }),
+  };
+}
+
+export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
+  app.get('/api/models', async () => {
+    const rows = await db.query<{ model: string; n: number; active: number; source: string | null; on_hand: number; cat: string | null }>(
+      `SELECT p.model, COUNT(*)::int n, COUNT(*) FILTER (WHERE p.active)::int active, MAX(p.source) source, MAX(p.category) cat,
+              COALESCE(SUM((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id)), 0)::int on_hand
+       FROM products p WHERE p.model IS NOT NULL GROUP BY p.model
+       UNION ALL
+       SELECT DISTINCT i.model, 0, 0, NULL, NULL, 0 FROM cost_items i WHERE NOT EXISTS (SELECT 1 FROM products p WHERE p.model = i.model)
+       ORDER BY 1`,
+    );
+    const out = [];
+    for (const r of rows) {
+      const rc = await recipe(db, r.model);
+      out.push({ model: r.model, variants: r.n, activeVariants: r.active, source: r.source, category: r.cat, onHand: r.on_hand, items: rc.items.length, domestic: rc.totals.domestic, abroad: rc.totals.abroad, abroadUsd: rc.totals.abroadUsd });
+    }
+    return out;
+  });
+
+  app.get('/api/models/recipe', async (req) => {
+    const { model } = z.object({ model: z.string().trim().min(1).max(80) }).parse(req.query);
+    return recipe(db, model);
+  });
+
+  app.get('/api/models/template', async () => TEMPLATE);
+
+  app.put('/api/models/recipe', async (req) => {
+    const b = z.object({ model: z.string().trim().min(1, 'Model adı girin').max(80), items: z.array(itemSchema).max(60) }).parse(req.body);
+    await db.tx(async (q) => {
+      await q.query('DELETE FROM cost_items WHERE model = $1', [b.model]);
+      let sort = 0;
+      for (const i of b.items)
+        await q.query(
+          'INSERT INTO cost_items(model, stage, type, name, qty, unit, unit_price, currency, supplier_id, sort) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+          [b.model, i.stage, i.type, i.name, i.qty, i.unit, i.unitPrice, i.currency, i.supplierId ?? null, sort++],
+        );
+    });
+    return recipe(db, b.model);
+  });
+
+  /** Model adını değiştir (varyantlar ve maliyet kartı birlikte) */
+  app.post('/api/models/rename', async (req) => {
+    const b = z.object({ from: z.string().trim().min(1), to: z.string().trim().min(1).max(80) }).parse(req.body);
+    await db.tx(async (q) => {
+      await q.query('UPDATE products SET model = $2 WHERE model = $1', [b.from, b.to]);
+      await q.query('UPDATE cost_items SET model = $2 WHERE model = $1', [b.from, b.to]);
+    });
+    return { ok: true };
+  });
+
+  /** Renk × beden varyantlarını toplu aç: kod ÖNEK-RENK-BEDEN (var olan kod atlanır) */
+  app.post('/api/models/variants', async (req) => {
+    const b = z
+      .object({
+        model: z.string().trim().min(1, 'Model adı girin').max(80),
+        codePrefix: z.string().trim().min(1, 'Kod öneki girin').max(12),
+        colors: z.array(z.string().trim().min(1).max(30)).max(30).default([]),
+        sizes: z.array(z.string().trim().min(1).max(10)).max(20).default([]),
+        category: optText(60),
+        unit: z.string().trim().min(1).max(20).default('adet'),
+        vatRate: z.number().min(0).max(100).default(20),
+        listPrice: z.number().int().min(0).nullish(),
+        exportPrice: z.number().min(0).nullish(),
+        exportCurrency: z.enum(['USD', 'EUR', 'GBP']).nullish(),
+        source: z.enum(['import', 'fason', 'local']).default('fason'),
+        sellable: z.boolean().default(false), // varyant hazır olana kadar portalda görünmesin
+      })
+      .parse(req.body);
+    const colors = b.colors.length ? b.colors : [''];
+    const sizes = b.sizes.length ? b.sizes : [''];
+    if (colors.length * sizes.length > 200) throw fail(400, 'En çok 200 varyant');
+    const slug = (s: string) =>
+      s
+        .toLocaleUpperCase('tr')
+        .replace(/Ç/g, 'C').replace(/Ğ/g, 'G').replace(/İ/g, 'I').replace(/Ö/g, 'O').replace(/Ş/g, 'S').replace(/Ü/g, 'U')
+        .replace(/[^A-Z0-9]+/g, '');
+    const created: string[] = [];
+    const skipped: string[] = [];
+    await db.tx(async (q) => {
+      for (const c of colors)
+        for (const s of sizes) {
+          const code = [b.codePrefix.toUpperCase(), slug(c), slug(s)].filter(Boolean).join('-');
+          if ((await q.query('SELECT 1 FROM products WHERE lower(code) = lower($1)', [code])).length) {
+            skipped.push(code);
+            continue;
+          }
+          const variant = [c, s].filter(Boolean).join(' / ') || null;
+          await q.query(
+            `INSERT INTO products(code, name, kind, category, unit, vat_rate, list_price, sellable, source, model, variant, export_price, export_currency)
+             VALUES ($1,$2,'sale',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+            [code, [b.model, variant].filter(Boolean).join(' · '), b.category ?? null, b.unit, b.vatRate, b.listPrice ?? null, b.sellable, b.source, b.model, variant,
+              b.exportPrice ?? null, b.exportPrice != null ? (b.exportCurrency ?? 'USD') : null],
+          );
+          created.push(code);
+        }
+    });
+    return { created, skipped };
+  });
+}

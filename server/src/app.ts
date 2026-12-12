@@ -17,6 +17,7 @@ import { registerSettings } from './settings.js';
 import { registerCari } from './cari.js';
 import { registerPortal } from './portal.js';
 import { httpFxFetcher, registerFx, type FxFetcher } from './fx.js';
+import { registerModels } from './models.js';
 import type { Fetcher } from './edm.js';
 
 export const VERSION = (process.env.RENDER_GIT_COMMIT ?? '').slice(0, 7) || 'yerel';
@@ -63,6 +64,7 @@ export function buildApp({ db, now = () => new Date(), webDist, sessionSecret, s
     registerSettings(app, { db });
     registerCari(app, { db, edmFetcher });
     registerFx(app, { db, fetcher: fxFetcher });
+    registerModels(app, { db });
     registerPortal(app, { db, secret: sessionSecret, now, secureCookies });
   });
 

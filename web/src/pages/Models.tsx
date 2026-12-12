@@ -1,0 +1,462 @@
+import { useEffect, useMemo, useState } from 'react';
+import { api, COST_LABEL, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
+import { decText, fmtNum, fmtPct, formatTL, formatUnit, parseDec } from '../money';
+import { Link, useNav } from '../router';
+import { Badge, Empty, ErrorLine, Field, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
+
+/**
+ * Modeller ve maliyet (12.12.2026): ürün ailesi (ör. Golf T-shirt), renk × beden varyantları, bir adedin maliyet kartı
+ * (kumaş, logo, şerit, işçilik … → kargo → ihracat) ve varyant başına kâr. Gerçek maliyet fason partiden gelir.
+ */
+export function ModelsPage() {
+  const { data, error, reload } = useLoad(() => api.models(), []);
+  const [add, setAdd] = useState(false);
+  const { go } = useNav();
+  return (
+    <Page
+      title="Modeller ve maliyet"
+      subtitle="Ürün aileleri (ör. Golf T-shirt), renk / beden varyantları ve bir adedin maliyet kartı. Gerçek maliyet fason üretim partisinden stoğa girer."
+      actions={
+        <button className="btn btn-primary" onClick={() => setAdd(true)}>
+          + Yeni model
+        </button>
+      }
+    >
+      <ErrorLine error={error} />
+      <div className="card overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Kaynak</th>
+              <th className="text-right">Varyant</th>
+              <th className="text-right">Stok</th>
+              <th className="text-right" title="Maliyet kartından: üretim + kargo">Türkiye maliyeti / adet</th>
+              <th className="text-right" title="+ ihracat, nakliye, depo">Yurt dışı teslim / adet</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data?.map((m) => (
+              <tr key={m.model} className="clickable" onClick={() => go(`/modeller/${encodeURIComponent(m.model)}`)}>
+                <td className="font-medium">
+                  {m.model}
+                  {m.category && <div className="text-xs font-normal text-muted">{m.category}</div>}
+                </td>
+                <td className="text-sm">{m.source ? SOURCE_LABEL[m.source] : '—'}</td>
+                <td className="tabular text-right">{m.variants}</td>
+                <td className="tabular text-right">{fmtNum(m.onHand)}</td>
+                <td className="tabular text-right">{m.items ? formatUnit(m.domestic) : <span className="text-warn">kart yok</span>}</td>
+                <td className="tabular text-right">
+                  {m.items ? formatUnit(m.abroad) : '—'}
+                  {m.abroadUsd != null && m.items > 0 && <div className="text-xs text-muted">≈ {fmtNum(m.abroadUsd, 2)} USD</div>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {data && !data.length && <Empty>Henüz model yok. "+ Yeni model" ile başlayın (ör. Golf T-shirt).</Empty>}
+      </div>
+      {add && (
+        <VariantsDialog
+          onClose={() => setAdd(false)}
+          onDone={(model) => {
+            setAdd(false);
+            reload();
+            go(`/modeller/${encodeURIComponent(model)}`);
+          }}
+        />
+      )}
+    </Page>
+  );
+}
+
+let k = 1;
+type Row = CostItem & { key: number; priceText: string; qtyText: string };
+const toRow = (i: CostItem): Row => ({ ...i, key: k++, priceText: decText(i.unitPrice), qtyText: decText(i.qty) });
+
+export function ModelPage({ model }: { model: string }) {
+  const toast = useToast();
+  const { go } = useNav();
+  const suppliers = useLoad(() => api.suppliers(), []);
+  const [rc, setRc] = useState<ModelRecipe | null>(null);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [err, setErr] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [addVar, setAddVar] = useState(false);
+  const [rename, setRename] = useState(false);
+  const load = async () => {
+    const r = await api.modelRecipe(model);
+    setRc(r);
+    if (r.items.length) setRows(r.items.map(toRow));
+    else setRows((await api.modelTemplate()).map((t) => toRow({ ...t, unitPrice: 0, currency: 'TRY', supplierId: null })));
+    setDirty(!r.items.length);
+  };
+  useEffect(() => {
+    load().catch((e) => setErr(e.message));
+  }, [model]);
+
+  const fx = rc?.fx ?? {};
+  // canlı hesap (kaydetmeden)
+  const live = useMemo(() => {
+    const per = rows.map((r) => {
+      const rate = fx[r.currency]?.rate ?? null;
+      const q = parseDec(r.qtyText) ?? 0;
+      const p = parseDec(r.priceText) ?? 0;
+      return { key: r.key, stage: r.stage, try: rate == null ? null : q * p * rate * 100 };
+    });
+    const st = (s: CostStage) => per.filter((x) => x.stage === s).reduce((t, x) => t + (x.try ?? 0), 0);
+    const production = st('production');
+    const delivery = st('delivery');
+    const exp = st('export');
+    return { per: new Map(per.map((x) => [x.key, x.try])), production, domestic: production + delivery, abroad: production + delivery + exp, exp };
+  }, [rows, fx]);
+  const usd = fx.USD?.rate;
+  const eur = fx.EUR?.rate;
+  const set = (key: number, patch: Partial<Row>) => {
+    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+    setDirty(true);
+  };
+
+  async function save() {
+    setErr('');
+    try {
+      const items: CostItem[] = rows
+        .filter((r) => r.name.trim())
+        .map((r) => ({ stage: r.stage, type: r.type, name: r.name, qty: parseDec(r.qtyText) ?? 0, unit: r.unit || 'adet', unitPrice: parseDec(r.priceText) ?? 0, currency: r.currency, supplierId: r.supplierId }));
+      const r = await api.saveRecipe(model, items);
+      setRc(r);
+      setRows(r.items.map(toRow));
+      setDirty(false);
+      toast('Maliyet kartı kaydedildi');
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }
+
+  const stages: CostStage[] = ['production', 'delivery', 'export'];
+  return (
+    <Page
+      back={<Link to="/modeller">‹ Modeller ve maliyet</Link>}
+      title={
+        <span className="flex items-center gap-2">
+          {model}
+          <button className="text-sm font-normal text-brand" onClick={() => setRename(true)}>
+            adını değiştir
+          </button>
+        </span>
+      }
+      subtitle="Bir adedin maliyet kartı. Döviz kalemleri bugünkü TCMB kuruyla TL'ye çevrilir. Gerçekleşen maliyet fason üretim partisinden stoğa girer."
+      actions={
+        <>
+          <button className="btn" onClick={() => setAddVar(true)}>
+            + Varyant (renk × beden)
+          </button>
+          <button className="btn btn-primary" disabled={!rc?.variants.length} onClick={() => go(`/alimlar/yeni?model=${encodeURIComponent(model)}`)} title="Atölyeye verilen üretim partisi">
+            + Fason üretim partisi
+          </button>
+        </>
+      }
+    >
+      <ErrorLine error={err} />
+      {rc && rc.missingFx.length > 0 && (
+        <div className="mb-3 rounded-lg border border-warn bg-warn-soft px-3 py-2 text-sm">
+          {rc.missingFx.join(', ')} kuru yok: Ayarlar → Para birimleri ve kurlar'dan TCMB kurlarını alın ya da para birimini açın.
+        </div>
+      )}
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Atölye çıkışı / adet" value={formatUnit(live.production)} sub="kumaş, logo, şerit, işçilik…" />
+        <Stat label="Türkiye depoda / adet" value={formatUnit(live.domestic)} sub={usd ? `≈ ${fmtNum(live.domestic / 100 / usd, 2)} USD` : 'kargo dahil'} />
+        <Stat label="Yurt dışı teslim / adet" value={formatUnit(live.abroad)} sub={usd ? `≈ ${fmtNum(live.abroad / 100 / usd, 2)} USD · ${eur ? fmtNum(live.abroad / 100 / eur, 2) + ' EUR' : ''}` : 'ihracat, nakliye, depo dahil'} />
+        <Stat label="Kurlar (TCMB alış)" value={<span className="text-base">{usd ? `USD ${fmtNum(usd, 4)}` : 'USD —'}</span>} sub={eur ? `EUR ${fmtNum(eur, 4)} · ${fx.USD?.date ?? ''}` : undefined} />
+      </div>
+
+      <div className="card mb-4 overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th className="w-48">Kalem</th>
+              <th>Açıklama</th>
+              <th className="w-24 text-right">Miktar / adet</th>
+              <th className="w-24">Birim</th>
+              <th className="w-28 text-right">Birim fiyat</th>
+              <th className="w-24">Para</th>
+              <th className="w-44">Tedarikçi</th>
+              <th className="w-28 text-right">₺ / adet</th>
+              <th />
+            </tr>
+          </thead>
+          {stages.map((s) => {
+            const rs = rows.filter((r) => r.stage === s);
+            const sub = s === 'production' ? live.production : s === 'delivery' ? live.domestic - live.production : live.exp;
+            return (
+              <tbody key={s}>
+                <tr className="bg-paper/70">
+                  <td colSpan={7} className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    {STAGE_LABEL[s]}
+                  </td>
+                  <td className="tabular text-right text-sm font-semibold">{formatUnit(sub)}</td>
+                  <td />
+                </tr>
+                {rs.map((r) => (
+                  <tr key={r.key}>
+                    <td>
+                      <select
+                        className="input"
+                        value={r.type}
+                        onChange={(e) => {
+                          const t = e.target.value as CostType;
+                          set(r.key, { type: t, stage: RECIPE_TYPES.find((x) => x.type === t)?.stage ?? r.stage });
+                        }}
+                      >
+                        {RECIPE_TYPES.map((t) => (
+                          <option key={t.type} value={t.type}>
+                            {COST_LABEL[t.type]}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <input className="input" value={r.name} onChange={(e) => set(r.key, { name: e.target.value })} />
+                    </td>
+                    <td>
+                      <input className="input tabular text-right" inputMode="decimal" value={r.qtyText} onChange={(e) => set(r.key, { qtyText: e.target.value })} />
+                    </td>
+                    <td>
+                      <input className="input" value={r.unit} onChange={(e) => set(r.key, { unit: e.target.value })} />
+                    </td>
+                    <td>
+                      <input
+                        className={`input tabular text-right ${r.priceText && parseDec(r.priceText) == null ? 'border-bad' : ''}`}
+                        inputMode="decimal"
+                        value={r.priceText}
+                        placeholder="0"
+                        onChange={(e) => set(r.key, { priceText: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <select className="input" value={r.currency} onChange={(e) => set(r.key, { currency: e.target.value })}>
+                        {['TRY', 'USD', 'EUR', 'GBP', 'CNY'].map((c) => (
+                          <option key={c}>{c}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <SearchSelect items={suppliers.data ?? []} value={r.supplierId} onChange={(id) => set(r.key, { supplierId: id })} label={(x) => x.name} placeholder="—" />
+                    </td>
+                    <td className="tabular text-right">{live.per.get(r.key) == null ? <span className="text-warn">kur yok</span> : formatUnit(live.per.get(r.key))}</td>
+                    <td className="w-8 text-right">
+                      <button
+                        className="px-1 text-lg text-bad"
+                        aria-label="Kalemi sil"
+                        onClick={() => {
+                          setRows((x) => x.filter((y) => y.key !== r.key));
+                          setDirty(true);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            );
+          })}
+        </table>
+        <div className="flex flex-wrap items-center gap-2 p-3">
+          {RECIPE_TYPES.map((t) => (
+            <button
+              key={t.type}
+              className="btn btn-sm"
+              onClick={() => {
+                setRows((x) => [...x, toRow({ stage: t.stage, type: t.type, name: COST_LABEL[t.type], qty: 1, unit: 'adet', unitPrice: 0, currency: 'TRY', supplierId: null })]);
+                setDirty(true);
+              }}
+            >
+              + {COST_LABEL[t.type]}
+            </button>
+          ))}
+          <span className="flex-1" />
+          <button className="btn btn-primary" disabled={!dirty} onClick={save}>
+            {dirty ? 'Maliyet kartını kaydet' : 'Kaydedildi'}
+          </button>
+        </div>
+      </div>
+
+      <h3 className="mb-2 text-sm font-semibold">Varyantlar ve kâr</h3>
+      <div className="card overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Varyant</th>
+              <th className="text-right">Stok</th>
+              <th className="text-right" title="Fason partilerinden gelen gerçek ortalama maliyet">Gerçek maliyet</th>
+              <th className="text-right">Yurt içi fiyat</th>
+              <th className="text-right" title="Gerçek maliyet (yoksa kart) ile">Yurt içi kâr</th>
+              <th className="text-right">İhracat fiyatı</th>
+              <th className="text-right" title="Gerçek / kart maliyet + ihracat aşaması ile">İhracat kârı</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rc?.variants.map((v) => (
+              <tr key={v.id} className="clickable" onClick={() => go(`/urunler/${v.id}`)}>
+                <td>
+                  <span className="font-medium">{v.variant ?? v.name}</span> <span className="text-xs text-muted">{v.code}</span>
+                  {!v.active && <Badge tone="muted">pasif</Badge>}
+                </td>
+                <td className="tabular text-right">{fmtNum(v.onHand)}</td>
+                <td className="tabular text-right">{v.avgCost != null ? formatUnit(v.avgCost) : <span className="text-muted">kart: {formatUnit(live.domestic)}</span>}</td>
+                <td className="tabular text-right">{formatTL(v.listPrice)}</td>
+                <td className={`tabular text-right ${v.domesticMargin != null && v.domesticMargin < 0 ? 'text-bad' : ''}`}>{fmtPct(v.domesticMargin)}</td>
+                <td className="tabular text-right">
+                  {v.exportPrice != null ? `${fmtNum(v.exportPrice, 2)} ${v.exportCurrency}` : '—'}
+                  {v.exportTry != null && <div className="text-xs text-muted">≈ {formatTL(v.exportTry)}</div>}
+                </td>
+                <td className={`tabular text-right ${v.exportMargin != null && v.exportMargin < 0 ? 'text-bad' : ''}`}>{fmtPct(v.exportMargin)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {rc && !rc.variants.length && <Empty>Bu modelin varyantı yok. "+ Varyant (renk × beden)" ile ekleyin.</Empty>}
+      </div>
+      <p className="mt-2 text-xs text-muted">
+        Kâr, kaydedilmiş maliyet kartı ve varyantın gerçek (stok ortalaması) maliyetiyle hesaplanır; fiyatlar ürün kartından (Ürünler ve stok) değişir.
+      </p>
+
+      {addVar && (
+        <VariantsDialog
+          model={model}
+          onClose={() => setAddVar(false)}
+          onDone={() => {
+            setAddVar(false);
+            load();
+          }}
+        />
+      )}
+      {rename && <RenameDialog from={model} onClose={() => setRename(false)} onDone={(to) => go(`/modeller/${encodeURIComponent(to)}`)} />}
+    </Page>
+  );
+}
+
+function RenameDialog({ from, onClose, onDone }: { from: string; onClose: () => void; onDone: (to: string) => void }) {
+  const [to, setTo] = useState(from);
+  const [err, setErr] = useState('');
+  return (
+    <Modal
+      title="Model adını değiştir"
+      onClose={onClose}
+      width={420}
+      footer={
+        <>
+          {err && <span className="mr-auto text-sm text-bad">{err}</span>}
+          <button className="btn" onClick={onClose}>
+            Vazgeç
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={!to.trim() || to.trim() === from}
+            onClick={async () => {
+              try {
+                await api.renameModel(from, to.trim());
+                onDone(to.trim());
+              } catch (e) {
+                setErr((e as Error).message);
+              }
+            }}
+          >
+            Değiştir
+          </button>
+        </>
+      }
+    >
+      <Field label="Yeni ad">
+        <input className="input" value={to} onChange={(e) => setTo(e.target.value)} autoFocus />
+      </Field>
+      <p className="mt-2 text-sm text-muted">Varyantlar ve maliyet kartı birlikte taşınır.</p>
+    </Modal>
+  );
+}
+
+/** Renk × beden varyantlarını toplu açar (yeni model ya da var olana ekleme) */
+function VariantsDialog({ model, onClose, onDone }: { model?: string; onClose: () => void; onDone: (model: string) => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(model ?? '');
+  const [prefix, setPrefix] = useState('');
+  const [colors, setColors] = useState('');
+  const [sizes, setSizes] = useState('S, M, L, XL, XXL');
+  const [category, setCategory] = useState('Tekstil');
+  const [listPrice, setListPrice] = useState<number | null>(null);
+  const [exp, setExp] = useState('');
+  const [expCur, setExpCur] = useState('USD');
+  const [err, setErr] = useState('');
+  const split = (s: string) => s.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+  const auto = (name.trim().split(/\s+/).map((w) => w[0]).join('') || 'M').toLocaleUpperCase('tr').replace(/[^A-Z0-9]/g, '');
+  const n = Math.max(1, split(colors).length) * Math.max(1, split(sizes).length);
+  return (
+    <Modal
+      title={model ? `${model} · varyant ekle` : 'Yeni model'}
+      onClose={onClose}
+      width={560}
+      footer={
+        <>
+          {err && <span className="mr-auto text-sm text-bad">{err}</span>}
+          <button className="btn" onClick={onClose}>
+            Vazgeç
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={!name.trim()}
+            onClick={async () => {
+              try {
+                const r = await api.createVariants({
+                  model: name.trim(), codePrefix: prefix.trim() || auto, colors: split(colors), sizes: split(sizes), category: category || null,
+                  listPrice, exportPrice: parseDec(exp), exportCurrency: expCur, source: 'fason',
+                });
+                toast(`${r.created.length} varyant açıldı${r.skipped.length ? ` · ${r.skipped.length} zaten vardı` : ''}`);
+                onDone(name.trim());
+              } catch (e) {
+                setErr((e as Error).message);
+              }
+            }}
+          >
+            {n} varyant aç
+          </button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Model adı">
+          <input className="input" value={name} disabled={!!model} onChange={(e) => setName(e.target.value)} placeholder="Golf T-shirt" autoFocus={!model} />
+        </Field>
+        <Field label="Kod öneki">
+          <input className="input font-mono" value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder={auto} />
+        </Field>
+        <Field label="Renkler (virgülle)" className="col-span-2">
+          <input className="input" value={colors} onChange={(e) => setColors(e.target.value)} placeholder="Beyaz, Lacivert, Siyah" autoFocus={!!model} />
+        </Field>
+        <Field label="Bedenler (virgülle)" className="col-span-2">
+          <input className="input" value={sizes} onChange={(e) => setSizes(e.target.value)} />
+        </Field>
+        <Field label="Kategori">
+          <input className="input" value={category} onChange={(e) => setCategory(e.target.value)} />
+        </Field>
+        <Field label="Yurt içi fiyat (KDV hariç)">
+          <MoneyInput value={listPrice} onChange={setListPrice} />
+        </Field>
+        <Field label="İhracat fiyatı">
+          <div className="flex gap-1">
+            <input className="input tabular text-right" inputMode="decimal" value={exp} onChange={(e) => setExp(e.target.value)} placeholder="ör. 24,50" />
+            <select className="input w-20" value={expCur} onChange={(e) => setExpCur(e.target.value)}>
+              {['USD', 'EUR', 'GBP'].map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+        </Field>
+      </div>
+      <p className="mt-3 text-sm text-muted">
+        Kodlar: <span className="font-mono">{(prefix.trim() || auto).toUpperCase()}-RENK-BEDEN</span>. Varyantlar "Fason üretim" kaynaklı açılır ve hazır olana kadar müşteri
+        portalında görünmez (Ürünler'den "Satılabilir" işaretlenir). Var olan kodlar atlanır.
+      </p>
+    </Modal>
+  );
+}

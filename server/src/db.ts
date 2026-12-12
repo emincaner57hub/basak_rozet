@@ -481,6 +481,39 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX fx_rates_currency ON fx_rates(currency, date);
   `,
+  // 12 — Fason üretim: ürün kaynağı, model / varyant, ihracat fiyatı; model maliyet kartı (reçete); fason parti ve
+  //      masraf türleri (kumaş, logo, şerit, işçilik, ambalaj, ihracat, depo); masrafın döviz tutarı; atölye / malzeme tedarikçisi
+  `
+  ALTER TABLE products ADD COLUMN source TEXT NOT NULL DEFAULT 'import' CHECK (source IN ('import','fason','local'));
+  ALTER TABLE products ADD COLUMN model TEXT;
+  ALTER TABLE products ADD COLUMN variant TEXT;
+  ALTER TABLE products ADD COLUMN export_price NUMERIC(14,4) CHECK (export_price IS NULL OR export_price >= 0);
+  ALTER TABLE products ADD COLUMN export_currency TEXT CHECK (export_currency IS NULL OR export_currency IN ('USD','EUR','GBP'));
+  CREATE INDEX products_model ON products(model);
+  CREATE TABLE cost_items (
+    id          SERIAL PRIMARY KEY,
+    model       TEXT NOT NULL,
+    stage       TEXT NOT NULL CHECK (stage IN ('production','delivery','export')),
+    type        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    qty         NUMERIC(12,4) NOT NULL DEFAULT 1 CHECK (qty >= 0),
+    unit        TEXT NOT NULL DEFAULT 'adet',
+    unit_price  NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (unit_price >= 0),
+    currency    TEXT NOT NULL DEFAULT 'TRY',
+    supplier_id INTEGER REFERENCES suppliers(id),
+    sort        INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX cost_items_model ON cost_items(model);
+  ALTER TABLE lots DROP CONSTRAINT lots_kind_check;
+  ALTER TABLE lots ADD CONSTRAINT lots_kind_check CHECK (kind IN ('import','temu','local','fason'));
+  ALTER TABLE lot_costs DROP CONSTRAINT lot_costs_type_check;
+  ALTER TABLE lot_costs ADD CONSTRAINT lot_costs_type_check CHECK (type IN ('freight','customs_duty','import_vat','broker','cargo','other','fabric','logo','ribbon','labor','packaging','export','storage'));
+  ALTER TABLE lot_costs ADD COLUMN currency TEXT NOT NULL DEFAULT 'TRY';
+  ALTER TABLE lot_costs ADD COLUMN amount_fx NUMERIC(14,2);
+  ALTER TABLE lot_costs ADD COLUMN fx_rate NUMERIC(12,4);
+  ALTER TABLE suppliers DROP CONSTRAINT suppliers_kind_check;
+  ALTER TABLE suppliers ADD CONSTRAINT suppliers_kind_check CHECK (kind IN ('china','temu','broker','local','other','workshop','material'));
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {

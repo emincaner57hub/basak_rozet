@@ -6,11 +6,11 @@ import { daySchema, fail, idParam, nextNo, optText, type Row } from './lib.js';
 
 /** Tedarikçiler ve alım partileri (Çin ithalatı, Temu / bavul, yerel) */
 
-const COST_TYPES = ['freight', 'customs_duty', 'import_vat', 'broker', 'cargo', 'other'] as const;
+export const COST_TYPES = ['freight', 'customs_duty', 'import_vat', 'broker', 'cargo', 'other', 'fabric', 'logo', 'ribbon', 'labor', 'packaging', 'export', 'storage'] as const;
 
 const supplierSchema = z.object({
   name: z.string().trim().min(1, 'Ad girin').max(120),
-  kind: z.enum(['china', 'temu', 'broker', 'local', 'other']).default('china'),
+  kind: z.enum(['china', 'temu', 'broker', 'local', 'other', 'workshop', 'material']).default('china'),
   contact: optText(200),
   costType: z.enum(['direct', 'invoice']).default('direct'), // direkt maliyet / fatura amaçlı
   phone: optText(40),
@@ -22,7 +22,7 @@ const supplierSchema = z.object({
 const lotSchema = z.object({
   date: daySchema,
   supplierId: z.number().int().positive().nullish(),
-  kind: z.enum(['import', 'temu', 'local']).default('import'),
+  kind: z.enum(['import', 'temu', 'local', 'fason']).default('import'),
   currency: z.enum(['USD', 'CNY', 'EUR', 'TRY']).default('USD'),
   fxRate: z.number().positive('Kur girin').max(100000),
   allocation: z.enum(['value', 'qty']).default('value'),
@@ -37,9 +37,12 @@ const lotSchema = z.object({
       z.object({
         type: z.enum(COST_TYPES),
         description: optText(200),
-        amount: z.number().int().min(0),
+        amount: z.number().int().min(0), // ₺ kuruş (dövizliyse döviz × kur)
         supplierId: z.number().int().positive().nullish(),
         date: daySchema.nullish(),
+        currency: z.enum(['TRY', 'USD', 'EUR', 'GBP', 'CHF', 'CNY']).default('TRY'),
+        amountFx: z.number().min(0).nullish(), // döviz tutarı (ör. 1250,50 USD)
+        fxRate: z.number().positive().nullish(),
       }),
     )
     .max(50)
@@ -60,7 +63,8 @@ async function lotDetail(q: Queryable, id: number) {
     [id],
   );
   const costs = await q.query<Row>(
-    `SELECT c.id, c.type, c.description, c.amount, c.supplier_id "supplierId", s.name "supplierName", c.date
+    `SELECT c.id, c.type, c.description, c.amount, c.supplier_id "supplierId", s.name "supplierName", c.date,
+            c.currency, c.amount_fx "amountFx", c.fx_rate "fxRate"
      FROM lot_costs c LEFT JOIN suppliers s ON s.id = c.supplier_id WHERE c.lot_id = $1 ORDER BY c.id`,
     [id],
   );
@@ -144,14 +148,10 @@ export function registerLots(app: FastifyInstance, { db }: { db: Db }) {
       }
       for (const c of b.costs) {
         if (!c.amount) continue;
-        await q.query('INSERT INTO lot_costs(lot_id, type, description, amount, supplier_id, date) VALUES ($1,$2,$3,$4,$5,$6)', [
-          lotId,
-          c.type,
-          c.description,
-          c.amount,
-          c.supplierId ?? null,
-          c.date ?? null,
-        ]);
+        await q.query(
+          'INSERT INTO lot_costs(lot_id, type, description, amount, supplier_id, date, currency, amount_fx, fx_rate) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+          [lotId, c.type, c.description, c.amount, c.supplierId ?? null, c.date ?? null, c.currency, c.currency === 'TRY' ? null : (c.amountFx ?? null), c.currency === 'TRY' ? null : (c.fxRate ?? null)],
+        );
       }
       await syncLot(q, lotId!);
       if (oldProducts.length) await recalc(q, oldProducts);

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { api, type Product, type ProductInput } from '../api';
+import { api, SOURCE_LABEL, type Product, type ProductInput } from '../api';
 import { Link, useNav } from '../router';
 import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, Tabs, useLoad, useToast } from '../ui';
 import { fmtNum, fmtPct, formatTL, formatUnit, today, trDate } from '../money';
@@ -79,6 +79,10 @@ export function ProductsPage() {
                     </div>
                     <div className="flex gap-1.5 text-xs text-muted">
                       {p.category}
+                      {p.model && (
+                        <span className="text-brand">{p.model}</span>
+                      )}
+                      {p.source !== 'import' && <Badge>{SOURCE_LABEL[p.source]}</Badge>}
                       {p.chainName && <Badge tone="brand">Özel: {p.chainName}</Badge>}
                     </div>
                   </td>
@@ -142,6 +146,7 @@ async function shrink(file: File, max = 320): Promise<string> {
 
 export function ProductEditor({ initial, onClose, onSaved }: { initial: Partial<Product>; onClose: () => void; onSaved: (id: number) => void }) {
   const customers = useLoad(() => api.customers(), []);
+  const models = useLoad(() => api.models(), []);
   const [f, setF] = useState<ProductInput>({
     code: initial.code ?? '',
     name: initial.name ?? '',
@@ -156,7 +161,13 @@ export function ProductEditor({ initial, onClose, onSaved }: { initial: Partial<
     image: initial.image ?? null,
     active: initial.active ?? true,
     sellable: initial.sellable ?? true,
+    source: initial.source ?? 'import',
+    model: initial.model ?? null,
+    variant: initial.variant ?? null,
+    exportPrice: initial.exportPrice ?? null,
+    exportCurrency: initial.exportCurrency ?? null,
   });
+  const [expText, setExpText] = useState(initial.exportPrice != null ? String(initial.exportPrice).replace('.', ',') : '');
   const [err, setErr] = useState('');
   const set = <K extends keyof ProductInput>(k: K, v: ProductInput[K]) => setF((x) => ({ ...x, [k]: v }));
   const owners = (customers.data ?? []).filter((c) => c.kind !== 'branch');
@@ -229,6 +240,51 @@ export function ProductEditor({ initial, onClose, onSaved }: { initial: Partial<
         <Field label="Kritik stok (min)">
           <IntInput value={f.minQty} onChange={(v) => set('minQty', v)} />
         </Field>
+        {f.kind === 'sale' && (
+          <>
+            <Field label="Kaynak">
+              <select className="input" value={f.source} onChange={(e) => set('source', e.target.value as ProductInput['source'])}>
+                {(Object.keys(SOURCE_LABEL) as ProductInput['source'][]).map((k) => (
+                  <option key={k} value={k}>
+                    {SOURCE_LABEL[k]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Model (ürün ailesi)">
+              <input className="input" value={f.model ?? ''} onChange={(e) => set('model', e.target.value || null)} placeholder="ör. Golf T-shirt" list="models" />
+              <datalist id="models">
+                {models.data?.map((m) => (
+                  <option key={m.model} value={m.model} />
+                ))}
+              </datalist>
+            </Field>
+            <Field label="Varyant">
+              <input className="input" value={f.variant ?? ''} onChange={(e) => set('variant', e.target.value || null)} placeholder="ör. Beyaz / M" />
+            </Field>
+            <Field label="İhracat fiyatı">
+              <div className="flex gap-1">
+                <input
+                  className="input tabular text-right"
+                  inputMode="decimal"
+                  value={expText}
+                  placeholder="—"
+                  onChange={(e) => {
+                    setExpText(e.target.value);
+                    const v = Number(e.target.value.replace(/\./g, '').replace(',', '.'));
+                    set('exportPrice', e.target.value.trim() && Number.isFinite(v) ? v : null);
+                    if (!f.exportCurrency) set('exportCurrency', 'USD');
+                  }}
+                />
+                <select className="input w-20" value={f.exportCurrency ?? 'USD'} onChange={(e) => set('exportCurrency', e.target.value as ProductInput['exportCurrency'])}>
+                  {['USD', 'EUR', 'GBP'].map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            </Field>
+          </>
+        )}
         <Field label="Açıklama" className="col-span-3">
           <textarea className="input" rows={2} value={f.description ?? ''} onChange={(e) => set('description', e.target.value || null)} />
         </Field>

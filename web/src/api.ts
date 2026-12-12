@@ -69,6 +69,14 @@ export interface Product {
   active: boolean;
   /** Müşteri portalında (cepten) sipariş verilebilir */
   sellable: boolean;
+  /** Nereden: ithal / fason üretim / yerel alım */
+  source: 'import' | 'fason' | 'local';
+  /** Ürün ailesi (ör. "Golf T-shirt"): maliyet kartı modele bağlı */
+  model: string | null;
+  /** ör. "Beyaz / M" */
+  variant: string | null;
+  exportPrice: number | null;
+  exportCurrency: 'USD' | 'EUR' | 'GBP' | null;
   avgCost: number | null;
   onHand: number;
   onOrder: number;
@@ -100,7 +108,7 @@ export interface CatalogItem {
 export interface Supplier {
   id: number;
   name: string;
-  kind: 'china' | 'temu' | 'broker' | 'local' | 'other';
+  kind: 'china' | 'temu' | 'broker' | 'local' | 'other' | 'workshop' | 'material';
   contact: string | null;
   costType: 'direct' | 'invoice';
   phone: string | null;
@@ -110,12 +118,62 @@ export interface Supplier {
   lotCount: number;
 }
 
-export type CostType = 'freight' | 'customs_duty' | 'import_vat' | 'broker' | 'cargo' | 'other';
+export type CostType = 'freight' | 'customs_duty' | 'import_vat' | 'broker' | 'cargo' | 'other' | 'fabric' | 'logo' | 'ribbon' | 'labor' | 'packaging' | 'export' | 'storage';
+export type CostStage = 'production' | 'delivery' | 'export';
+export interface CostItem {
+  id?: number;
+  stage: CostStage;
+  type: string;
+  name: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+  currency: string;
+  supplierId: number | null;
+  supplierName?: string | null;
+  /** bir adet için ₺ (kuruş) */
+  try?: number | null;
+}
+export interface ModelSummary {
+  model: string;
+  variants: number;
+  activeVariants: number;
+  source: Product['source'] | null;
+  category: string | null;
+  onHand: number;
+  items: number;
+  domestic: number;
+  abroad: number;
+  abroadUsd: number | null;
+}
+export interface ModelVariant {
+  id: number;
+  code: string;
+  name: string;
+  variant: string | null;
+  listPrice: number | null;
+  exportPrice: number | null;
+  exportCurrency: string | null;
+  avgCost: number | null;
+  active: boolean;
+  onHand: number;
+  domesticMargin: number | null;
+  exportTry: number | null;
+  exportMargin: number | null;
+}
+export interface ModelRecipe {
+  model: string;
+  items: CostItem[];
+  fx: Record<string, { rate: number; date: string } | null>;
+  missingFx: string[];
+  totals: { stage: Record<CostStage, number>; atWorkshop: number; domestic: number; abroad: number; domesticUsd: number | null; abroadUsd: number | null; abroadEur: number | null };
+  variants: ModelVariant[];
+}
 export interface LotSummary {
   id: number;
   no: string;
   date: string;
-  kind: 'import' | 'temu' | 'local';
+  kind: 'import' | 'temu' | 'local' | 'fason';
   currency: string;
   fxRate: number;
   status: 'ordered' | 'received';
@@ -135,7 +193,7 @@ export interface LotDetail {
   date: string;
   supplierId: number | null;
   supplierName: string | null;
-  kind: 'import' | 'temu' | 'local';
+  kind: 'import' | 'temu' | 'local' | 'fason';
   currency: 'USD' | 'CNY' | 'EUR' | 'TRY';
   fxRate: number;
   allocation: 'value' | 'qty';
@@ -144,7 +202,18 @@ export interface LotDetail {
   receivedDate: string | null;
   note: string | null;
   lines: { id: number; productId: number; code: string; name: string; qty: number; unitPriceFx: number; goods: number; extra: number; unitCost: number }[];
-  costs: { id: number; type: CostType; description: string | null; amount: number; supplierId: number | null; supplierName: string | null; date: string | null }[];
+  costs: {
+    id: number;
+    type: CostType;
+    description: string | null;
+    amount: number;
+    supplierId: number | null;
+    supplierName: string | null;
+    date: string | null;
+    currency: string;
+    amountFx: number | string | null;
+    fxRate: number | string | null;
+  }[];
   totals: { goods: number; extra: number; importVat: number; landed: number; qty: number };
 }
 export interface LotInput {
@@ -157,7 +226,7 @@ export interface LotInput {
   expectedDate: string | null;
   note: string | null;
   lines: { productId: number; qty: number; unitPriceFx: number }[];
-  costs: { type: CostType; description: string | null; amount: number; supplierId: number | null; date: string | null }[];
+  costs: { type: CostType; description: string | null; amount: number; supplierId: number | null; date: string | null; currency?: string; amountFx?: number | null; fxRate?: number | null }[];
 }
 
 export type OrderStatus = 'open' | 'partial' | 'shipped' | 'delivered' | 'closed' | 'cancelled';
@@ -660,6 +729,16 @@ export const api = {
   saveSupplier: (id: number | null, b: Omit<Supplier, 'id' | 'lotCount'>) => req<{ id: number }>(id ? 'PUT' : 'POST', id ? `/api/suppliers/${id}` : '/api/suppliers', b),
   lots: () => req<LotSummary[]>('GET', '/api/lots'),
   lot: (id: number) => req<LotDetail>('GET', `/api/lots/${id}`),
+  models: () => req<ModelSummary[]>('GET', '/api/models'),
+  modelRecipe: (model: string) => req<ModelRecipe>('GET', `/api/models/recipe${qs({ model })}`),
+  modelTemplate: () => req<CostItem[]>('GET', '/api/models/template'),
+  saveRecipe: (model: string, items: CostItem[]) => req<ModelRecipe>('PUT', '/api/models/recipe', { model, items }),
+  renameModel: (from: string, to: string) => req('POST', '/api/models/rename', { from, to }),
+  createVariants: (b: {
+    model: string; codePrefix: string; colors: string[]; sizes: string[]; category?: string | null; listPrice?: number | null;
+    exportPrice?: number | null; exportCurrency?: string | null; source?: Product['source']; vatRate?: number;
+  }) => req<{ created: string[]; skipped: string[] }>('POST', '/api/models/variants', b),
+  fxRate: (currency: string, date?: string) => req<{ rate: number | null; date: string | null }>('GET', `/api/fx/rate${qs({ currency, date })}`),
   saveLot: (id: number | null, b: LotInput) => req<{ id: number }>(id ? 'PUT' : 'POST', id ? `/api/lots/${id}` : '/api/lots', b),
   receiveLot: (id: number, date: string) => req('POST', `/api/lots/${id}/receive`, { date }),
   unreceiveLot: (id: number) => req('POST', `/api/lots/${id}/unreceive`, {}),
@@ -727,6 +806,13 @@ export const INVOICE_STATUS: Record<InvoiceStatus, { label: string; tone: Tone }
   cancelled: { label: 'İptal', tone: 'muted' },
 };
 export const COST_LABEL: Record<CostType, string> = {
+  fabric: 'Kumaş',
+  logo: 'Logo (nakış / baskı)',
+  ribbon: 'Şerit',
+  labor: 'İşçilik (kesim, dikim, düğme)',
+  packaging: 'Ambalaj / etiket',
+  export: 'İhracat masrafı',
+  storage: 'Depo',
   freight: 'Navlun',
   customs_duty: 'Gümrük vergisi',
   import_vat: 'İthalat KDV (maliyete girmez)',
@@ -734,8 +820,18 @@ export const COST_LABEL: Record<CostType, string> = {
   cargo: 'Kargo',
   other: 'Diğer',
 };
-export const SUPPLIER_KIND: Record<Supplier['kind'], string> = { china: 'Çin tedarikçi', temu: 'Temu / online', broker: 'Gümrük müşaviri', local: 'Yerel', other: 'Diğer' };
+export const SUPPLIER_KIND: Record<Supplier['kind'], string> = {
+  china: 'Çin tedarikçi', temu: 'Temu / online', broker: 'Gümrük müşaviri', local: 'Yerel', workshop: 'Fason atölye', material: 'Malzeme (kumaş, logo…)', other: 'Diğer',
+};
+export const SOURCE_LABEL: Record<Product['source'], string> = { import: 'İthal', fason: 'Fason üretim', local: 'Yerel alım' };
+export const STAGE_LABEL: Record<CostStage, string> = { production: 'Üretim (atölye çıkışı)', delivery: 'Teslim (depoya giriş)', export: 'İhracat (yurt dışı teslim)' };
+/** Maliyet kartı kalem türleri (aşamasıyla) */
+export const RECIPE_TYPES: { type: CostType; stage: CostStage }[] = [
+  { type: 'fabric', stage: 'production' }, { type: 'logo', stage: 'production' }, { type: 'ribbon', stage: 'production' },
+  { type: 'labor', stage: 'production' }, { type: 'packaging', stage: 'production' }, { type: 'cargo', stage: 'delivery' },
+  { type: 'export', stage: 'export' }, { type: 'freight', stage: 'export' }, { type: 'storage', stage: 'export' }, { type: 'other', stage: 'production' },
+];
 export const COST_TYPE_LABEL: Record<Supplier['costType'], string> = { direct: 'Direkt maliyet', invoice: 'Fatura amaçlı' };
 export const SALE_KIND_LABEL: Record<'kdvli' | 'faturali', string> = { kdvli: "KDV'li", faturali: 'Faturalı' };
-export const LOT_KIND: Record<LotDetail['kind'], string> = { import: 'Çin ithalatı', temu: 'Temu / bavul', local: 'Yerel alım' };
+export const LOT_KIND: Record<LotDetail['kind'], string> = { import: 'Çin ithalatı', temu: 'Temu / bavul', local: 'Yerel alım', fason: 'Fason üretim' };
 export type Tone = 'brand' | 'ok' | 'warn' | 'bad' | 'muted';
