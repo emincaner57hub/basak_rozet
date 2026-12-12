@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type Customer, type CustomerType, type PortalUser, type Settings, type User } from '../api';
 import { getUser } from '../App';
 import { Badge, Confirm, ErrorLine, Field, Modal, Page, SearchSelect, useLoad, useToast } from '../ui';
+import { trDate } from '../money';
 
 export function SettingsPage() {
   const me = getUser();
@@ -11,6 +12,7 @@ export function SettingsPage() {
         <CompanyCard />
         <div className="space-y-4">
           <CustomerTypesCard />
+          <CurrencyCard />
           {me?.role === 'admin' && <UsersCard />}
           <PasswordCard />
         </div>
@@ -508,5 +510,95 @@ function PortalUserDialog({ u, onClose, onSaved }: { u: PortalUser | null; onClo
         />
       )}
     </Modal>
+  );
+}
+
+// ---------- Para birimleri ve TCMB kurları ----------
+function CurrencyCard() {
+  const { data, error, reload } = useLoad(() => api.fx(), []);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const toast = useToast();
+  const fmt = (v: number | null) => (v == null ? '—' : v.toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 }));
+  const codes = data?.currencies.map((c) => c.code) ?? [];
+  return (
+    <div className="card p-5">
+      <div className="mb-1 flex items-center gap-2">
+        <h2 className="flex-1 font-semibold">Para birimleri ve kurlar</h2>
+        <button
+          className="btn btn-sm"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setErr('');
+            try {
+              const r = await api.fxSync();
+              toast(r.stored ? `TCMB'den ${r.stored} günlük kur alındı` : 'Kurlar güncel');
+              reload();
+            } catch (e) {
+              setErr((e as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? 'Alınıyor…' : '↻ TCMB'}
+        </button>
+      </div>
+      <p className="mb-3 text-sm text-muted">
+        Kurlar her iş günü 15:30'dan sonra TCMB'den kendiliğinden alınır (döviz alış; hafta sonu ve tatilde bir önceki iş gününün kuru geçerlidir).
+      </p>
+      <ErrorLine error={error || err} />
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>Para birimi</th>
+            <th className="text-right">Alış</th>
+            <th className="text-right">Satış</th>
+            <th>Kur tarihi</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data?.currencies.map((c) => {
+            const ch = c.buying != null && c.prevBuying ? (c.buying / c.prevBuying - 1) * 100 : null;
+            return (
+              <tr key={c.code}>
+                <td>
+                  <span className="font-mono font-semibold">{c.code}</span> <span className="text-sm text-muted">{c.name}</span>
+                  {c.code === data.base && <Badge>ana para</Badge>}
+                </td>
+                <td className="tabular text-right">
+                  {c.code === data.base ? '1' : fmt(c.buying)}
+                  {ch != null && Math.abs(ch) >= 0.005 && <span className={`ml-1 text-xs ${ch > 0 ? 'text-bad' : 'text-ok'}`}>{ch > 0 ? '▲' : '▼'}{Math.abs(ch).toFixed(2)}%</span>}
+                </td>
+                <td className="tabular text-right">{c.code === data.base ? '1' : fmt(c.selling)}</td>
+                <td className="text-sm text-muted">{c.date ? trDate(c.date) : c.code === data.base ? '' : 'henüz yok'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {data && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+          <span className="text-muted">Kullanılan:</span>
+          {Object.entries(data.available).map(([code, name]) => (
+            <label key={code} className="flex items-center gap-1.5" title={name}>
+              <input
+                type="checkbox"
+                disabled={code === data.base}
+                checked={codes.includes(code)}
+                onChange={async (e) => {
+                  await api.setCurrencies(e.target.checked ? [...codes, code] : codes.filter((x) => x !== code));
+                  reload();
+                }}
+              />
+              {code}
+            </label>
+          ))}
+        </div>
+      )}
+      {data?.lastSync && <p className="mt-2 text-xs text-muted">Son kontrol: {new Date(data.lastSync).toLocaleString('tr-TR')}</p>}
+      {data?.lastError && <p className="mt-1 text-xs text-bad">Son hata: {data.lastError}</p>}
+    </div>
   );
 }

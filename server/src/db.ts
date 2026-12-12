@@ -469,6 +469,18 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE customers ADD COLUMN status TEXT NOT NULL DEFAULT 'customer' CHECK (status IN ('customer','prospect'));
   `,
+  // 11 — TCMB günlük döviz kurları (USD, EUR …); para birimleri Ayarlar'dan
+  `
+  CREATE TABLE fx_rates (
+    date          DATE NOT NULL,
+    currency      TEXT NOT NULL,
+    unit          INTEGER NOT NULL DEFAULT 1,
+    forex_buying  NUMERIC(14,6),
+    forex_selling NUMERIC(14,6),
+    PRIMARY KEY (date, currency)
+  );
+  CREATE INDEX fx_rates_currency ON fx_rates(currency, date);
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {

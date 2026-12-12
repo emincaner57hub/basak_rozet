@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { getSetting, openDb, setSetting } from './db.js';
 import { buildApp } from './app.js';
 import { startEdmSchedule } from './cari.js';
+import { startFxSchedule } from './fx.js';
 import { ensureAdmin, hashPassword } from './auth.js';
 import { seedDemo } from './seed.js';
 
@@ -51,6 +52,7 @@ if (process.env.SEED === '1' || (!production && process.env.SEED !== '0')) await
 
 await app.listen({ port, host: '0.0.0.0' });
 if (production) startEdmSchedule(db); // EDM tanımlıysa saatlik e-fatura eşitleme
+if (production) startFxSchedule(db); // TCMB günlük kurlar
 console.log(`Başak Rozet: http://localhost:${port}  (veritabanı: ${db.kind})`);
 
 const shutdown = async () => {

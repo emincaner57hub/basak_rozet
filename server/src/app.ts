@@ -16,6 +16,7 @@ import { registerReports } from './reports.js';
 import { registerSettings } from './settings.js';
 import { registerCari } from './cari.js';
 import { registerPortal } from './portal.js';
+import { httpFxFetcher, registerFx, type FxFetcher } from './fx.js';
 import type { Fetcher } from './edm.js';
 
 export const VERSION = (process.env.RENDER_GIT_COMMIT ?? '').slice(0, 7) || 'yerel';
@@ -28,9 +29,10 @@ export interface AppOptions {
   secureCookies?: boolean;
   /** Testlerde sahte EDM */
   edmFetcher?: Fetcher;
+  fxFetcher?: FxFetcher;
 }
 
-export function buildApp({ db, now = () => new Date(), webDist, sessionSecret, secureCookies = false, edmFetcher }: AppOptions): FastifyInstance {
+export function buildApp({ db, now = () => new Date(), webDist, sessionSecret, secureCookies = false, edmFetcher, fxFetcher = httpFxFetcher }: AppOptions): FastifyInstance {
   const app = Fastify({ logger: process.env.NODE_ENV === 'production' ? { level: 'warn' } : false, bodyLimit: 20 * 1024 * 1024 });
   app.register(cookie);
 
@@ -60,6 +62,7 @@ export function buildApp({ db, now = () => new Date(), webDist, sessionSecret, s
     registerDashboard(app, { db, now });
     registerSettings(app, { db });
     registerCari(app, { db, edmFetcher });
+    registerFx(app, { db, fetcher: fxFetcher });
     registerPortal(app, { db, secret: sessionSecret, now, secureCookies });
   });
 

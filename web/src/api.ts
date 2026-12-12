@@ -37,6 +37,13 @@ export interface Customer {
   billable: boolean;
 }
 export type CustomerInput = Omit<Customer, 'id' | 'typeName' | 'parentName' | 'parentDiscount' | 'branchCount' | 'balance' | 'billable'>;
+export interface FxState {
+  base: string;
+  available: Record<string, string>;
+  currencies: { code: string; name: string; date: string | null; buying: number | null; selling: number | null; prevBuying: number | null }[];
+  lastSync: string | null;
+  lastError: string | null;
+}
 export interface CustomerType {
   id: number;
   name: string;
@@ -613,6 +620,9 @@ export const api = {
   saveCustomer: (id: number | null, b: CustomerInput) => req<{ id: number }>(id ? 'PUT' : 'POST', id ? `/api/customers/${id}` : '/api/customers', b),
   deleteCustomer: (id: number) => req('DELETE', `/api/customers/${id}`),
   customerTypes: () => req<CustomerType[]>('GET', '/api/customer-types'),
+  fx: () => req<FxState>('GET', '/api/fx'),
+  fxSync: () => req<{ fetched: number; stored: number }>('POST', '/api/fx/sync'),
+  setCurrencies: (codes: string[]) => req<{ currencies: string[] }>('PUT', '/api/fx/currencies', { codes }),
   saveCustomerType: (id: number | null, b: { name: string; active: boolean; sort?: number }) =>
     req<{ id: number }>(id ? 'PUT' : 'POST', id ? `/api/customer-types/${id}` : '/api/customer-types', b),
   deleteCustomerType: (id: number) => req('DELETE', `/api/customer-types/${id}`),
