@@ -77,6 +77,11 @@ export interface Product {
   variant: string | null;
   exportPrice: number | null;
   exportCurrency: 'USD' | 'EUR' | 'GBP' | null;
+  /** Kadın / erkek / unisex / çocuk */
+  gender: Gender | null;
+  /** Tavsiye edilen perakende satış fiyatı (KDV dahil) */
+  retailPrice: number | null;
+  retailCurrency: 'TRY' | 'USD' | 'EUR' | 'GBP' | null;
   avgCost: number | null;
   onHand: number;
   onOrder: number;
@@ -140,6 +145,7 @@ export interface ModelSummary {
   activeVariants: number;
   source: Product['source'] | null;
   category: string | null;
+  gender: Gender | null;
   onHand: number;
   items: number;
   domestic: number;
@@ -154,6 +160,9 @@ export interface ModelVariant {
   listPrice: number | null;
   exportPrice: number | null;
   exportCurrency: string | null;
+  gender: Gender | null;
+  retailPrice: number | null;
+  retailCurrency: string | null;
   avgCost: number | null;
   active: boolean;
   onHand: number;
@@ -737,6 +746,7 @@ export const api = {
   createVariants: (b: {
     model: string; codePrefix: string; colors: string[]; sizes: string[]; category?: string | null; listPrice?: number | null;
     exportPrice?: number | null; exportCurrency?: string | null; source?: Product['source']; vatRate?: number;
+    gender?: Gender | null; retailPrice?: number | null; retailCurrency?: string | null;
   }) => req<{ created: string[]; skipped: string[] }>('POST', '/api/models/variants', b),
   fxRate: (currency: string, date?: string) => req<{ rate: number | null; date: string | null }>('GET', `/api/fx/rate${qs({ currency, date })}`),
   saveLot: (id: number | null, b: LotInput) => req<{ id: number }>(id ? 'PUT' : 'POST', id ? `/api/lots/${id}` : '/api/lots', b),
@@ -823,6 +833,8 @@ export const COST_LABEL: Record<CostType, string> = {
 export const SUPPLIER_KIND: Record<Supplier['kind'], string> = {
   china: 'Çin tedarikçi', temu: 'Temu / online', broker: 'Gümrük müşaviri', local: 'Yerel', workshop: 'Fason atölye', material: 'Malzeme (kumaş, logo…)', other: 'Diğer',
 };
+export type Gender = 'women' | 'men' | 'unisex' | 'kids';
+export const GENDER_LABEL: Record<Gender, string> = { women: 'Kadın', men: 'Erkek', unisex: 'Unisex', kids: 'Çocuk' };
 export const SOURCE_LABEL: Record<Product['source'], string> = { import: 'İthal', fason: 'Fason üretim', local: 'Yerel alım' };
 export const STAGE_LABEL: Record<CostStage, string> = { production: 'Üretim (atölye çıkışı)', delivery: 'Teslim (depoya giriş)', export: 'İhracat (yurt dışı teslim)' };
 /** Maliyet kartı kalem türleri (aşamasıyla) */

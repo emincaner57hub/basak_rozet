@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, COST_LABEL, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
+import { api, COST_LABEL, GENDER_LABEL, type Gender, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
 import { decText, fmtNum, fmtPct, formatTL, formatUnit, parseDec } from '../money';
 import { Link, useNav } from '../router';
 import { Badge, Empty, ErrorLine, Field, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
@@ -40,7 +40,9 @@ export function ModelsPage() {
               <tr key={m.model} className="clickable" onClick={() => go(`/modeller/${encodeURIComponent(m.model)}`)}>
                 <td className="font-medium">
                   {m.model}
-                  {m.category && <div className="text-xs font-normal text-muted">{m.category}</div>}
+                  {(m.category || m.gender) && (
+                    <div className="text-xs font-normal text-muted">{[m.gender ? GENDER_LABEL[m.gender] : null, m.category].filter(Boolean).join(' · ')}</div>
+                  )}
                 </td>
                 <td className="text-sm">{m.source ? SOURCE_LABEL[m.source] : '—'}</td>
                 <td className="tabular text-right">{m.variants}</td>
@@ -290,7 +292,8 @@ export function ModelPage({ model }: { model: string }) {
               <th>Varyant</th>
               <th className="text-right">Stok</th>
               <th className="text-right" title="Fason partilerinden gelen gerçek ortalama maliyet">Gerçek maliyet</th>
-              <th className="text-right">Yurt içi fiyat</th>
+              <th className="text-right" title="KDV hariç, toptan">Yurt içi fiyat</th>
+              <th className="text-right" title="Tavsiye edilen perakende satış fiyatı, KDV dahil">Tavsiye perakende</th>
               <th className="text-right" title="Gerçek maliyet (yoksa kart) ile">Yurt içi kâr</th>
               <th className="text-right">İhracat fiyatı</th>
               <th className="text-right" title="Gerçek / kart maliyet + ihracat aşaması ile">İhracat kârı</th>
@@ -306,6 +309,7 @@ export function ModelPage({ model }: { model: string }) {
                 <td className="tabular text-right">{fmtNum(v.onHand)}</td>
                 <td className="tabular text-right">{v.avgCost != null ? formatUnit(v.avgCost) : <span className="text-muted">kart: {formatUnit(live.domestic)}</span>}</td>
                 <td className="tabular text-right">{formatTL(v.listPrice)}</td>
+                <td className="tabular text-right">{v.retailPrice != null ? `${fmtNum(v.retailPrice, 2)} ${v.retailCurrency === 'TRY' ? '₺' : v.retailCurrency}` : '—'}</td>
                 <td className={`tabular text-right ${v.domesticMargin != null && v.domesticMargin < 0 ? 'text-bad' : ''}`}>{fmtPct(v.domesticMargin)}</td>
                 <td className="tabular text-right">
                   {v.exportPrice != null ? `${fmtNum(v.exportPrice, 2)} ${v.exportCurrency}` : '—'}
@@ -387,6 +391,9 @@ function VariantsDialog({ model, onClose, onDone }: { model?: string; onClose: (
   const [listPrice, setListPrice] = useState<number | null>(null);
   const [exp, setExp] = useState('');
   const [expCur, setExpCur] = useState('USD');
+  const [gender, setGender] = useState<Gender | ''>('');
+  const [retail, setRetail] = useState('');
+  const [retailCur, setRetailCur] = useState('TRY');
   const [err, setErr] = useState('');
   const split = (s: string) => s.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
   const auto = (name.trim().split(/\s+/).map((w) => w[0]).join('') || 'M').toLocaleUpperCase('tr').replace(/[^A-Z0-9]/g, '');
@@ -410,6 +417,7 @@ function VariantsDialog({ model, onClose, onDone }: { model?: string; onClose: (
                 const r = await api.createVariants({
                   model: name.trim(), codePrefix: prefix.trim() || auto, colors: split(colors), sizes: split(sizes), category: category || null,
                   listPrice, exportPrice: parseDec(exp), exportCurrency: expCur, source: 'fason',
+                  gender: gender || null, retailPrice: parseDec(retail), retailCurrency: retailCur,
                 });
                 toast(`${r.created.length} varyant açıldı${r.skipped.length ? ` · ${r.skipped.length} zaten vardı` : ''}`);
                 onDone(name.trim());
@@ -436,11 +444,31 @@ function VariantsDialog({ model, onClose, onDone }: { model?: string; onClose: (
         <Field label="Bedenler (virgülle)" className="col-span-2">
           <input className="input" value={sizes} onChange={(e) => setSizes(e.target.value)} />
         </Field>
+        <Field label="Cinsiyet">
+          <select className="input" value={gender} onChange={(e) => setGender(e.target.value as Gender | '')}>
+            <option value="">—</option>
+            {(Object.keys(GENDER_LABEL) as Gender[]).map((g) => (
+              <option key={g} value={g}>
+                {GENDER_LABEL[g]}
+              </option>
+            ))}
+          </select>
+        </Field>
         <Field label="Kategori">
           <input className="input" value={category} onChange={(e) => setCategory(e.target.value)} />
         </Field>
-        <Field label="Yurt içi fiyat (KDV hariç)">
+        <Field label="Yurt içi fiyat (toptan, KDV hariç)">
           <MoneyInput value={listPrice} onChange={setListPrice} />
+        </Field>
+        <Field label="Tavsiye perakende (KDV dahil)">
+          <div className="flex gap-1">
+            <input className="input tabular text-right" inputMode="decimal" value={retail} onChange={(e) => setRetail(e.target.value)} placeholder="ör. 1499,90" />
+            <select className="input w-20" value={retailCur} onChange={(e) => setRetailCur(e.target.value)}>
+              {['TRY', 'USD', 'EUR', 'GBP'].map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </div>
         </Field>
         <Field label="İhracat fiyatı">
           <div className="flex gap-1">

@@ -28,12 +28,14 @@ describe('fason ürün', () => {
   it('model, varyant, maliyet kartı, fason parti, kâr', async () => {
     const v = await req('POST', '/api/models/variants', {
       model: 'Golf T-shirt', codePrefix: 'gt', colors: ['Beyaz', 'Lacivert'], sizes: ['S', 'M'], category: 'Tekstil', listPrice: 90000, exportPrice: 30, exportCurrency: 'USD',
+      gender: 'women', retailPrice: 1499.9,
     });
     expect(v.created).toEqual(['GT-BEYAZ-S', 'GT-BEYAZ-M', 'GT-LACIVERT-S', 'GT-LACIVERT-M']);
     expect((await req('POST', '/api/models/variants', { model: 'Golf T-shirt', codePrefix: 'GT', colors: ['Beyaz'], sizes: ['S', 'L'] })).skipped).toEqual(['GT-BEYAZ-S']);
     const prods = await req<any[]>('GET', '/api/products');
     const ws = prods.find((p) => p.code === 'GT-BEYAZ-S');
-    expect(ws).toMatchObject({ model: 'Golf T-shirt', variant: 'Beyaz / S', source: 'fason', sellable: false, exportPrice: 30, exportCurrency: 'USD' });
+    expect(ws).toMatchObject({ model: 'Golf T-shirt', variant: 'Beyaz / S', source: 'fason', sellable: false, exportPrice: 30, exportCurrency: 'USD', gender: 'women', retailPrice: 1499.9, retailCurrency: 'TRY' });
+    expect(prods.find((p) => p.code === 'GT-BEYAZ-L')).toMatchObject({ gender: null, retailPrice: null, retailCurrency: null });
 
     // Maliyet kartı: kumaş 1,2 m × 5 USD = 240 ₺; logo 30; şerit 0,5 m × 10 = 5; işçilik 80; kargo 15; ihracat 1 USD = 40
     const rc = await req('PUT', '/api/models/recipe', {

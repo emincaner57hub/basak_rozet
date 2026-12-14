@@ -58,7 +58,7 @@ export async function recipe(q: Queryable, model: string) {
   ).map((r) => ({ ...r, stage: r.stage as string, currency: r.currency as string, qty: Number(r.qty), unitPrice: Number(r.unitPrice) }));
   const variants = await q.query<Row>(
     `SELECT p.id, p.code, p.name, p.variant, p.list_price "listPrice", p.export_price "exportPrice", p.export_currency "exportCurrency",
-            p.avg_cost "avgCost", p.active, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0) "onHand"
+            p.gender, p.retail_price "retailPrice", p.retail_currency "retailCurrency", p.avg_cost "avgCost", p.active, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0) "onHand"
      FROM products p WHERE p.model = $1 ORDER BY p.id`,
     [model],
   );
@@ -93,12 +93,15 @@ export async function recipe(q: Queryable, model: string) {
       const exportPrice = v.exportPrice == null ? null : Number(v.exportPrice);
       const ec = (v.exportCurrency as string) ?? 'USD';
       const exportTry = exportPrice != null && fx[ec] ? Math.round(exportPrice * fx[ec]!.rate * 100) : null;
+      const retailPrice = v.retailPrice == null ? null : Number(v.retailPrice);
       const actual = v.avgCost == null ? null : Number(v.avgCost); // gerçekleşen (stok ortalaması)
       return {
         ...v,
         listPrice,
         exportPrice,
         exportCurrency: v.exportPrice == null ? null : ec,
+        retailPrice,
+        retailCurrency: retailPrice == null ? null : ((v.retailCurrency as string) ?? 'TRY'),
         avgCost: actual,
         onHand: Number(v.onHand),
         // yurt içi kâr: liste fiyatı − (gerçekleşen yoksa kart) Türkiye maliyeti
@@ -112,18 +115,19 @@ export async function recipe(q: Queryable, model: string) {
 
 export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
   app.get('/api/models', async () => {
-    const rows = await db.query<{ model: string; n: number; active: number; source: string | null; on_hand: number; cat: string | null }>(
+    const rows = await db.query<{ model: string; n: number; active: number; source: string | null; on_hand: number; cat: string | null; gender: string | null }>(
       `SELECT p.model, COUNT(*)::int n, COUNT(*) FILTER (WHERE p.active)::int active, MAX(p.source) source, MAX(p.category) cat,
+              CASE WHEN COUNT(DISTINCT p.gender) = 1 THEN MAX(p.gender) END gender,
               COALESCE(SUM((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id)), 0)::int on_hand
        FROM products p WHERE p.model IS NOT NULL GROUP BY p.model
        UNION ALL
-       SELECT DISTINCT i.model, 0, 0, NULL, NULL, 0 FROM cost_items i WHERE NOT EXISTS (SELECT 1 FROM products p WHERE p.model = i.model)
+       SELECT DISTINCT i.model, 0, 0, NULL, NULL, NULL, 0 FROM cost_items i WHERE NOT EXISTS (SELECT 1 FROM products p WHERE p.model = i.model)
        ORDER BY 1`,
     );
     const out = [];
     for (const r of rows) {
       const rc = await recipe(db, r.model);
-      out.push({ model: r.model, variants: r.n, activeVariants: r.active, source: r.source, category: r.cat, onHand: r.on_hand, items: rc.items.length, domestic: rc.totals.domestic, abroad: rc.totals.abroad, abroadUsd: rc.totals.abroadUsd });
+      out.push({ model: r.model, variants: r.n, activeVariants: r.active, source: r.source, category: r.cat, gender: r.gender, onHand: r.on_hand, items: rc.items.length, domestic: rc.totals.domestic, abroad: rc.totals.abroad, abroadUsd: rc.totals.abroadUsd });
     }
     return out;
   });
@@ -173,6 +177,9 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
         listPrice: z.number().int().min(0).nullish(),
         exportPrice: z.number().min(0).nullish(),
         exportCurrency: z.enum(['USD', 'EUR', 'GBP']).nullish(),
+        gender: z.enum(['women', 'men', 'unisex', 'kids']).nullish(),
+        retailPrice: z.number().min(0).nullish(), // tavsiye edilen perakende (KDV dahil)
+        retailCurrency: z.enum(['TRY', 'USD', 'EUR', 'GBP']).nullish(),
         source: z.enum(['import', 'fason', 'local']).default('fason'),
         sellable: z.boolean().default(false), // varyant hazır olana kadar portalda görünmesin
       })
@@ -197,10 +204,11 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
           }
           const variant = [c, s].filter(Boolean).join(' / ') || null;
           await q.query(
-            `INSERT INTO products(code, name, kind, category, unit, vat_rate, list_price, sellable, source, model, variant, export_price, export_currency)
-             VALUES ($1,$2,'sale',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+            `INSERT INTO products(code, name, kind, category, unit, vat_rate, list_price, sellable, source, model, variant, export_price, export_currency, gender, retail_price, retail_currency)
+             VALUES ($1,$2,'sale',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
             [code, [b.model, variant].filter(Boolean).join(' · '), b.category ?? null, b.unit, b.vatRate, b.listPrice ?? null, b.sellable, b.source, b.model, variant,
-              b.exportPrice ?? null, b.exportPrice != null ? (b.exportCurrency ?? 'USD') : null],
+              b.exportPrice ?? null, b.exportPrice != null ? (b.exportCurrency ?? 'USD') : null,
+              b.gender ?? null, b.retailPrice ?? null, b.retailPrice != null ? (b.retailCurrency ?? 'TRY') : null],
           );
           created.push(code);
         }

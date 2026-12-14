@@ -35,6 +35,9 @@ const productSchema = z.object({
   variant: optText(80), // ör. "Beyaz / M"
   exportPrice: z.number().min(0).nullish(), // ihracat birim fiyatı (döviz)
   exportCurrency: z.enum(['USD', 'EUR', 'GBP']).nullish(),
+  gender: z.enum(['women', 'men', 'unisex', 'kids']).nullish(), // kadın / erkek / unisex / çocuk
+  retailPrice: z.number().min(0).nullish(), // tavsiye edilen perakende satış fiyatı (KDV dahil)
+  retailCurrency: z.enum(['TRY', 'USD', 'EUR', 'GBP']).nullish(),
 });
 
 const mapProduct = (r: Row) => ({
@@ -58,6 +61,9 @@ const mapProduct = (r: Row) => ({
   variant: r.variant ?? null,
   exportPrice: r.export_price == null ? null : Number(r.export_price),
   exportCurrency: r.export_currency ?? null,
+  gender: r.gender ?? null,
+  retailPrice: r.retail_price == null ? null : Number(r.retail_price),
+  retailCurrency: r.retail_currency ?? null,
   avgCost: r.avg_cost,
   onHand: r.on_hand ?? 0,
   onOrder: r.on_order ?? 0,
@@ -87,12 +93,14 @@ export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
       if (!c || c.kind === 'branch') throw fail(400, 'Özel ürün bir zincire ya da tek şubeye bağlanabilir');
     }
     const vals = [b.code, b.name, b.kind, b.category, b.description, b.unit, b.vatRate, b.kind === 'promo' ? null : (b.listPrice ?? null), b.chainId ?? null, b.minQty ?? null, b.image ?? null, b.active, b.kind === 'sale' && b.sellable,
-      b.source, b.model?.trim() || null, b.variant?.trim() || null, b.exportPrice ?? null, b.exportPrice != null ? (b.exportCurrency ?? 'USD') : null];
+      b.source, b.model?.trim() || null, b.variant?.trim() || null, b.exportPrice ?? null, b.exportPrice != null ? (b.exportCurrency ?? 'USD') : null,
+      b.gender ?? null, b.retailPrice ?? null, b.retailPrice != null ? (b.retailCurrency ?? 'TRY') : null];
     if (id) {
       const r = await db.query(
         `UPDATE products SET code=$1, name=$2, kind=$3, category=$4, description=$5, unit=$6, vat_rate=$7, list_price=$8, chain_id=$9, min_qty=$10, image=$11, active=$12, sellable=$13,
-             source=$14, model=$15, variant=$16, export_price=$17, export_currency=$18
-         WHERE id=$19 RETURNING id`,
+             source=$14, model=$15, variant=$16, export_price=$17, export_currency=$18,
+             gender=$19, retail_price=$20, retail_currency=$21
+         WHERE id=$22 RETURNING id`,
         [...vals, id],
       );
       if (!r.length) throw fail(404, 'Ürün bulunamadı');
@@ -100,8 +108,8 @@ export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
     }
     const [r] = await db.query<{ id: number }>(
       `INSERT INTO products(code, name, kind, category, description, unit, vat_rate, list_price, chain_id, min_qty, image, active, sellable,
-                            source, model, variant, export_price, export_currency)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+                            source, model, variant, export_price, export_currency, gender, retail_price, retail_currency)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
       vals,
     );
     return r;

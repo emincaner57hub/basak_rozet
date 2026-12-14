@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { api, SOURCE_LABEL, type Product, type ProductInput } from '../api';
+import { api, GENDER_LABEL, SOURCE_LABEL, type Gender, type Product, type ProductInput } from '../api';
 import { Link, useNav } from '../router';
 import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, Tabs, useLoad, useToast } from '../ui';
 import { fmtNum, fmtPct, formatTL, formatUnit, today, trDate } from '../money';
@@ -166,8 +166,12 @@ export function ProductEditor({ initial, onClose, onSaved }: { initial: Partial<
     variant: initial.variant ?? null,
     exportPrice: initial.exportPrice ?? null,
     exportCurrency: initial.exportCurrency ?? null,
+    gender: initial.gender ?? null,
+    retailPrice: initial.retailPrice ?? null,
+    retailCurrency: initial.retailCurrency ?? null,
   });
   const [expText, setExpText] = useState(initial.exportPrice != null ? String(initial.exportPrice).replace('.', ',') : '');
+  const [retailText, setRetailText] = useState(initial.retailPrice != null ? String(initial.retailPrice).replace('.', ',') : '');
   const [err, setErr] = useState('');
   const set = <K extends keyof ProductInput>(k: K, v: ProductInput[K]) => setF((x) => ({ ...x, [k]: v }));
   const owners = (customers.data ?? []).filter((c) => c.kind !== 'branch');
@@ -222,7 +226,7 @@ export function ProductEditor({ initial, onClose, onSaved }: { initial: Partial<
             <input className="input" value={f.category ?? ''} onChange={(e) => set('category', e.target.value || null)} />
           </Field>
           {f.kind === 'sale' && (
-            <Field label="Liste fiyatı (KDV hariç)">
+            <Field label="Liste fiyatı (toptan, KDV hariç)">
               <MoneyInput value={f.listPrice} onChange={(v) => set('listPrice', v)} />
             </Field>
           )}
@@ -278,6 +282,37 @@ export function ProductEditor({ initial, onClose, onSaved }: { initial: Partial<
                 />
                 <select className="input w-20" value={f.exportCurrency ?? 'USD'} onChange={(e) => set('exportCurrency', e.target.value as ProductInput['exportCurrency'])}>
                   {['USD', 'EUR', 'GBP'].map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            </Field>
+            <Field label="Cinsiyet">
+              <select className="input" value={f.gender ?? ''} onChange={(e) => set('gender', (e.target.value || null) as ProductInput['gender'])}>
+                <option value="">—</option>
+                {(Object.keys(GENDER_LABEL) as Gender[]).map((g) => (
+                  <option key={g} value={g}>
+                    {GENDER_LABEL[g]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Tavsiye perakende (KDV dahil)" className="col-span-2">
+              <div className="flex gap-1">
+                <input
+                  className="input tabular text-right"
+                  inputMode="decimal"
+                  value={retailText}
+                  placeholder="—"
+                  onChange={(e) => {
+                    setRetailText(e.target.value);
+                    const v = Number(e.target.value.replace(/\./g, '').replace(',', '.'));
+                    set('retailPrice', e.target.value.trim() && Number.isFinite(v) ? v : null);
+                    if (!f.retailCurrency) set('retailCurrency', 'TRY');
+                  }}
+                />
+                <select className="input w-20" value={f.retailCurrency ?? 'TRY'} onChange={(e) => set('retailCurrency', e.target.value as ProductInput['retailCurrency'])}>
+                  {['TRY', 'USD', 'EUR', 'GBP'].map((c) => (
                     <option key={c}>{c}</option>
                   ))}
                 </select>

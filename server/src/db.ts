@@ -514,6 +514,12 @@ const MIGRATIONS: string[] = [
   ALTER TABLE suppliers DROP CONSTRAINT suppliers_kind_check;
   ALTER TABLE suppliers ADD CONSTRAINT suppliers_kind_check CHECK (kind IN ('china','temu','broker','local','other','workshop','material'));
   `,
+  // 13 — Cinsiyet (kadın / erkek / unisex / çocuk) ve tavsiye edilen perakende satış fiyatı (KDV dahil; TL ya da döviz)
+  `
+  ALTER TABLE products ADD COLUMN gender TEXT CHECK (gender IS NULL OR gender IN ('women','men','unisex','kids'));
+  ALTER TABLE products ADD COLUMN retail_price NUMERIC(14,4) CHECK (retail_price IS NULL OR retail_price >= 0);
+  ALTER TABLE products ADD COLUMN retail_currency TEXT CHECK (retail_currency IS NULL OR retail_currency IN ('TRY','USD','EUR','GBP'));
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {
