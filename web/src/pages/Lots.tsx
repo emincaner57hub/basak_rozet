@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, COST_LABEL, LOT_KIND, SUPPLIER_KIND, COST_TYPE_LABEL, RECIPE_TYPES, type CostType, type LotDetail, type LotInput, type Supplier } from '../api';
 import { Link, queryParam, useNav } from '../router';
 import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
@@ -230,24 +230,39 @@ export function LotPage({ id }: { id: number | null }) {
       setLines(r.variants.filter((v) => v.active).map((v) => ({ key: n++, productId: v.id, qty: null, price: '0' })));
     }, (e) => setErr(e.message));
   }, [fromModel]);
+  /** Maliyet kartının üretim + kargo kalemleri × toplam adet (kart bir parti için girildiyse adet başına indirilir) */
+  function costsFromRecipe(qty: number): C[] {
+    if (!recipe) return [];
+    const batch = recipe.batchQty || 1;
+    return recipe.items
+      .filter((i) => i.stage !== 'export' && i.qty * i.unitPrice > 0)
+      .map((i) => {
+        const rate = recipe.fx[i.currency]?.rate ?? null;
+        const per = i.qty / batch; // adet başı miktar
+        const fxAmt = i.currency === 'TRY' ? null : Math.round(per * i.unitPrice * qty * 100) / 100;
+        return {
+          key: n++, type: i.type as CostType, description: `${i.name} · karttan (${fmtNum(qty)} adet)`, supplierId: i.supplierId,
+          currency: i.currency, fxText: decText(fxAmt), rate,
+          amount: rate == null ? null : Math.round(per * i.unitPrice * rate * qty * 100),
+        };
+      });
+  }
+  const totalQty = lines.reduce((t, l) => t + (l.productId ? (l.qty ?? 0) : 0), 0);
+  // Yeni fason partide masraflar karttan kendiliğinden dolar ve adet değiştikçe güncellenir; elle değiştirilince durur
+  const autoCosts = useRef<C[] | null>(null);
+  useEffect(() => {
+    if (!recipe || id) return;
+    if (costs.length && costs !== autoCosts.current) return; // elle düzenlendi
+    const next = totalQty ? costsFromRecipe(totalQty) : [];
+    autoCosts.current = next;
+    setCosts(next);
+  }, [recipe, totalQty]);
   function fillFromRecipe() {
-    if (!recipe) return;
-    const qty = lines.reduce((t, l) => t + (l.productId ? (l.qty ?? 0) : 0), 0);
-    if (!qty) return setErr('Önce adetleri girin; kart tutarları toplam adetle çarpılır.');
+    if (!totalQty) return setErr('Önce adetleri girin; kart tutarları toplam adetle çarpılır.');
     setErr('');
-    setCosts(
-      recipe.items
-        .filter((i) => i.stage !== 'export')
-        .map((i) => {
-          const rate = recipe.fx[i.currency]?.rate ?? null;
-          const fxAmt = i.currency === 'TRY' ? null : Math.round(i.qty * i.unitPrice * qty * 100) / 100;
-          return {
-            key: n++, type: i.type as CostType, description: `${i.name} (${decText(i.qty)} ${i.unit} × ${fmtNum(qty)})`, supplierId: i.supplierId,
-            currency: i.currency, fxText: decText(fxAmt), rate,
-            amount: rate == null ? null : Math.round(i.qty * i.unitPrice * rate * qty * 100),
-          };
-        }),
-    );
+    const next = costsFromRecipe(totalQty);
+    autoCosts.current = next;
+    setCosts(next);
   }
   async function setCostCurrency(key: number, currency: string) {
     const r = currency === 'TRY' ? { rate: 1 } : await api.fxRate(currency, h.date).catch(() => ({ rate: null }));
@@ -277,7 +292,7 @@ export function LotPage({ id }: { id: number | null }) {
   }, [lines, costs, fx, h.allocation]);
 
   const valid = lines.some((l) => l.productId && l.qty) && lines.every((l) => !l.productId || (l.qty && parseDec(l.price) != null)) && fx > 0;
-  async function save() {
+  async function save(andReceive = false) {
     setBusy(true);
     setErr('');
     try {
@@ -299,7 +314,8 @@ export function LotPage({ id }: { id: number | null }) {
           })),
       };
       const r = await api.saveLot(id, body);
-      toast(lot?.status === 'received' ? 'Kaydedildi; stok maliyetleri yeniden hesaplandı' : 'Parti kaydedildi');
+      if (andReceive) await api.receiveLot(r.id ?? id!, h.date);
+      toast(andReceive ? 'Parti kaydedildi ve stoğa girdi' : lot?.status === 'received' ? 'Kaydedildi; stok maliyetleri yeniden hesaplandı' : 'Parti kaydedildi');
       if (!id) go(`/alimlar/${r.id}`);
       else load(await api.lot(id));
     } catch (e) {
@@ -392,7 +408,8 @@ export function LotPage({ id }: { id: number | null }) {
         </Field>
       </div>
 
-      <h3 className="mb-2 text-sm font-semibold">Ürünler</h3>
+      {recipe && !id && <QtyMatrix variants={recipe.variants.filter((v) => v.active)} lines={lines} setLines={setLines} />}
+      <h3 className="mb-2 text-sm font-semibold">{recipe && !id ? 'Satırlar ve birim maliyet' : 'Ürünler'}</h3>
       <div className="card mb-4 overflow-visible">
         <table className="tbl">
           <thead>
@@ -560,9 +577,14 @@ export function LotPage({ id }: { id: number | null }) {
       </div>
       <div className="mt-4 flex items-center justify-end gap-2">
         <ErrorLine error={err} />
-        <button className="btn btn-primary" disabled={!valid || busy} onClick={save}>
-          {id ? 'Değişiklikleri kaydet' : 'Partiyi kaydet'}
+        <button className={`btn ${lot?.status === 'received' ? 'btn-primary' : ''}`} disabled={!valid || busy} onClick={() => save()}>
+          {id ? 'Değişiklikleri kaydet' : 'Kaydet (mal yolda)'}
         </button>
+        {lot?.status !== 'received' && (
+          <button className="btn btn-primary" disabled={!valid || busy} onClick={() => save(true)} title="Mal geldi: kaydet ve aynı anda stoğa gir">
+            Kaydet ve stoğa gir
+          </button>
+        )}
       </div>
       {receive && lot && <ReceiveDialog lot={lot} onClose={() => setReceive(false)} onDone={async () => load(await api.lot(lot.id))} />}
       {confirm && lot && (
@@ -583,6 +605,70 @@ export function LotPage({ id }: { id: number | null }) {
         />
       )}
     </Page>
+  );
+}
+
+/** Renk × beden adet tablosu: varyant adı "Erkek / Beyaz / M" → satır "Erkek / Beyaz", sütun "M" */
+function QtyMatrix({ variants, lines, setLines }: { variants: { id: number; variant: string | null; name: string }[]; lines: L[]; setLines: (f: (ls: L[]) => L[]) => void }) {
+  const cell = (v: { variant: string | null; name: string }) => {
+    const parts = (v.variant ?? v.name).split(' / ');
+    return parts.length > 1 ? { row: parts.slice(0, -1).join(' / '), col: parts[parts.length - 1] } : { row: parts[0], col: '' };
+  };
+  const rows: string[] = [];
+  const cols: string[] = [];
+  const at = new Map<string, number>();
+  for (const v of variants) {
+    const c = cell(v);
+    if (!rows.includes(c.row)) rows.push(c.row);
+    if (!cols.includes(c.col)) cols.push(c.col);
+    at.set(`${c.row}|${c.col}`, v.id);
+  }
+  const qtyOf = (pid: number | undefined) => (pid == null ? null : (lines.find((l) => l.productId === pid)?.qty ?? null));
+  const setQty = (pid: number, q: number | null) =>
+    setLines((ls) => (ls.some((l) => l.productId === pid) ? ls.map((l) => (l.productId === pid ? { ...l, qty: q } : l)) : [...ls, { key: n++, productId: pid, qty: q, price: '0' }]));
+  const sum = (ids: (number | undefined)[]) => ids.reduce<number>((t, pid) => t + (qtyOf(pid) ?? 0), 0);
+  return (
+    <>
+      <h3 className="mb-2 text-sm font-semibold">Adetler</h3>
+      <div className="card mb-4 overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Renk</th>
+              {cols.map((c) => (
+                <th key={c} className="w-24 text-right">
+                  {c || 'Adet'}
+                </th>
+              ))}
+              <th className="w-24 text-right">Toplam</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r}>
+                <td className="font-medium">{r}</td>
+                {cols.map((c) => {
+                  const pid = at.get(`${r}|${c}`);
+                  return (
+                    <td key={c}>{pid != null ? <IntInput value={qtyOf(pid)} onChange={(v) => setQty(pid, v)} ariaLabel={`${r} ${c} adet`} /> : <span className="text-muted">—</span>}</td>
+                  );
+                })}
+                <td className="tabular text-right font-semibold">{fmtNum(sum(cols.map((c) => at.get(`${r}|${c}`))))}</td>
+              </tr>
+            ))}
+            <tr className="bg-paper/70">
+              <td className="font-semibold">Toplam</td>
+              {cols.map((c) => (
+                <td key={c} className="tabular text-right font-semibold">
+                  {fmtNum(sum(rows.map((r) => at.get(`${r}|${c}`))))}
+                </td>
+              ))}
+              <td className="tabular text-right font-semibold">{fmtNum(sum([...at.values()]))}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 

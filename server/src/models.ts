@@ -65,12 +65,14 @@ export async function recipe(q: Queryable, model: string) {
      FROM products p WHERE p.model = $1 ORDER BY p.id`,
     [model],
   );
+  const [card] = await q.query<{ batch_qty: number }>('SELECT batch_qty FROM model_cards WHERE model = $1', [model]);
+  const batchQty = Number(card?.batch_qty ?? 1);
   const fx = await fxToday(q, [...items.map((i) => i.currency as string), ...variants.map((v) => (v.exportCurrency as string) ?? 'TRY'), 'USD', 'EUR']);
   const missing = [...new Set(items.filter((i) => !fx[i.currency as string]).map((i) => i.currency as string))];
-  // kalem başına TL (kuruş) ve aşama toplamları
+  // kalem başına adet başı TL (kuruş) ve aşama toplamları; kart bir partinin toplamıyla girildiyse parti adedine bölünür
   const lines = items.map((i) => {
     const r = fx[i.currency as string]?.rate ?? null;
-    return { ...i, try: r == null ? null : Math.round(i.qty * i.unitPrice * r * 100) };
+    return { ...i, try: r == null ? null : Math.round((i.qty * i.unitPrice * r * 100) / batchQty) };
   });
   const stage = Object.fromEntries(STAGES.map((s) => [s, lines.filter((l) => l.stage === s).reduce((t, l) => t + (l.try ?? 0), 0)])) as Record<(typeof STAGES)[number], number>;
   const atWorkshop = stage.production;
@@ -79,6 +81,7 @@ export async function recipe(q: Queryable, model: string) {
   const inFx = (kurus: number, c: string) => (fx[c] ? kurus / 100 / fx[c]!.rate : null);
   return {
     model,
+    batchQty,
     items: lines,
     fx,
     missingFx: missing,
@@ -97,7 +100,8 @@ export async function recipe(q: Queryable, model: string) {
       const ec = (v.exportCurrency as string) ?? 'USD';
       const exportTry = exportPrice != null && fx[ec] ? Math.round(exportPrice * fx[ec]!.rate * 100) : null;
       const retailPrice = v.retailPrice == null ? null : Number(v.retailPrice);
-      const actual = v.avgCost == null ? null : Number(v.avgCost); // gerçekleşen (stok ortalaması)
+      // gerçekleşen (stok ortalaması); 0 ise parti masrafsız girilmiştir → kart maliyeti kullanılır
+      const actual = v.avgCost == null || Number(v.avgCost) <= 0 ? null : Number(v.avgCost);
       return {
         ...v,
         listPrice,
@@ -143,9 +147,12 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
   app.get('/api/models/template', async () => TEMPLATE);
 
   app.put('/api/models/recipe', async (req) => {
-    const b = z.object({ model: z.string().trim().min(1, 'Model adı girin').max(80), items: z.array(itemSchema).max(60) }).parse(req.body);
+    const b = z
+      .object({ model: z.string().trim().min(1, 'Model adı girin').max(80), items: z.array(itemSchema).max(60), batchQty: z.number().int().min(1).max(1_000_000).default(1) })
+      .parse(req.body);
     await db.tx(async (q) => {
       await q.query('DELETE FROM cost_items WHERE model = $1', [b.model]);
+      await q.query('INSERT INTO model_cards(model, batch_qty) VALUES ($1, $2) ON CONFLICT (model) DO UPDATE SET batch_qty = $2', [b.model, b.batchQty]);
       let sort = 0;
       for (const i of b.items)
         await q.query(
@@ -162,6 +169,8 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
     await db.tx(async (q) => {
       await q.query('UPDATE products SET model = $2 WHERE model = $1', [b.from, b.to]);
       await q.query('UPDATE cost_items SET model = $2 WHERE model = $1', [b.from, b.to]);
+      await q.query('DELETE FROM model_cards WHERE model = $1', [b.to]);
+      await q.query('UPDATE model_cards SET model = $2 WHERE model = $1', [b.from, b.to]);
     });
     return { ok: true };
   });

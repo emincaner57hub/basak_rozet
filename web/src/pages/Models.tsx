@@ -86,9 +86,11 @@ export function ModelPage({ model }: { model: string }) {
   const [dirty, setDirty] = useState(false);
   const [addVar, setAddVar] = useState(false);
   const [rename, setRename] = useState(false);
+  const [batchText, setBatchText] = useState('1');
   const load = async () => {
     const r = await api.modelRecipe(model);
     setRc(r);
+    setBatchText(String(r.batchQty ?? 1));
     if (r.items.length) setRows(r.items.map(toRow));
     else setRows((await api.modelTemplate()).map((t) => toRow({ ...t, unitPrice: 0, currency: 'TRY', supplierId: null })));
     setDirty(!r.items.length);
@@ -98,20 +100,21 @@ export function ModelPage({ model }: { model: string }) {
   }, [model]);
 
   const fx = rc?.fx ?? {};
-  // canlı hesap (kaydetmeden)
+  const batch = Math.max(1, Math.round(parseDec(batchText) ?? 1));
+  // canlı hesap (kaydetmeden); adet başı = kalem toplamı ÷ parti adedi
   const live = useMemo(() => {
     const per = rows.map((r) => {
       const rate = fx[r.currency]?.rate ?? null;
       const q = parseDec(r.qtyText) ?? 0;
       const p = parseDec(r.priceText) ?? 0;
-      return { key: r.key, stage: r.stage, try: rate == null ? null : q * p * rate * 100 };
+      return { key: r.key, stage: r.stage, try: rate == null ? null : (q * p * rate * 100) / batch };
     });
     const st = (s: CostStage) => per.filter((x) => x.stage === s).reduce((t, x) => t + (x.try ?? 0), 0);
     const production = st('production');
     const delivery = st('delivery');
     const exp = st('export');
     return { per: new Map(per.map((x) => [x.key, x.try])), production, domestic: production + delivery, abroad: production + delivery + exp, exp };
-  }, [rows, fx]);
+  }, [rows, fx, batch]);
   const usd = fx.USD?.rate;
   const eur = fx.EUR?.rate;
   const set = (key: number, patch: Partial<Row>) => {
@@ -125,7 +128,7 @@ export function ModelPage({ model }: { model: string }) {
       const items: CostItem[] = rows
         .filter((r) => r.name.trim())
         .map((r) => ({ stage: r.stage, type: r.type, name: r.name, qty: parseDec(r.qtyText) ?? 0, unit: r.unit || 'adet', unitPrice: parseDec(r.priceText) ?? 0, currency: r.currency, supplierId: r.supplierId }));
-      const r = await api.saveRecipe(model, items);
+      const r = await api.saveRecipe(model, items, batch);
       setRc(r);
       setRows(r.items.map(toRow));
       setDirty(false);
@@ -172,13 +175,32 @@ export function ModelPage({ model }: { model: string }) {
         <Stat label="Kurlar (TCMB alış)" value={<span className="text-base">{usd ? `USD ${fmtNum(usd, 4)}` : 'USD —'}</span>} sub={eur ? `EUR ${fmtNum(eur, 4)} · ${fx.USD?.date ?? ''}` : undefined} />
       </div>
 
+      <div className="card mb-3 flex flex-wrap items-center gap-3 p-3 text-sm">
+        <span className="font-medium">Bu kart kaç adet için?</span>
+        <input
+          className="input tabular w-24 text-right"
+          inputMode="numeric"
+          value={batchText}
+          onChange={(e) => {
+            setBatchText(e.target.value.replace(/[^0-9]/g, ''));
+            setDirty(true);
+          }}
+          onBlur={() => setBatchText(String(batch))}
+          aria-label="Parti adedi"
+        />
+        <span className="text-muted">
+          {batch === 1
+            ? 'Miktarları bir adet için girin (ör. 1,2 m kumaş). Partinin toplamını girecekseniz buraya parti adedini yazın.'
+            : `Miktarlar ${fmtNum(batch)} adetlik partinin toplamı; adet başı maliyet = toplam ÷ ${fmtNum(batch)}.`}
+        </span>
+      </div>
       <div className="card mb-4 overflow-x-auto">
         <table className="tbl">
           <thead>
             <tr>
               <th className="w-48">Kalem</th>
               <th>Açıklama</th>
-              <th className="w-24 text-right">Miktar / adet</th>
+              <th className="w-24 text-right">{batch === 1 ? 'Miktar / adet' : `Miktar (${fmtNum(batch)} adet)`}</th>
               <th className="w-24">Birim</th>
               <th className="w-28 text-right">Birim fiyat</th>
               <th className="w-24">Para</th>
@@ -307,7 +329,9 @@ export function ModelPage({ model }: { model: string }) {
                   {!v.active && <Badge tone="muted">pasif</Badge>}
                 </td>
                 <td className="tabular text-right">{fmtNum(v.onHand)}</td>
-                <td className="tabular text-right">{v.avgCost != null ? formatUnit(v.avgCost) : <span className="text-muted">kart: {formatUnit(live.domestic)}</span>}</td>
+                <td className="tabular text-right" title={v.avgCost == null ? 'Gerçek fatura girilmedi; maliyet kartı kullanılıyor' : undefined}>
+                  {v.avgCost != null ? formatUnit(v.avgCost) : <span className="text-muted">kart: {formatUnit(live.domestic)}</span>}
+                </td>
                 <td className="tabular text-right">{formatTL(v.listPrice)}</td>
                 <td className="tabular text-right">{v.retailPrice != null ? `${fmtNum(v.retailPrice, 2)} ${v.retailCurrency === 'TRY' ? '₺' : v.retailCurrency}` : '—'}</td>
                 <td className={`tabular text-right ${v.domesticMargin != null && v.domesticMargin < 0 ? 'text-bad' : ''}`}>{fmtPct(v.domesticMargin)}</td>

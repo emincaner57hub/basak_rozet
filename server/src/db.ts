@@ -520,6 +520,13 @@ const MIGRATIONS: string[] = [
   ALTER TABLE products ADD COLUMN retail_price NUMERIC(14,4) CHECK (retail_price IS NULL OR retail_price >= 0);
   ALTER TABLE products ADD COLUMN retail_currency TEXT CHECK (retail_currency IS NULL OR retail_currency IN ('TRY','USD','EUR','GBP'));
   `,
+  // 14 — Maliyet kartı kaç adet için: kalemler bir partinin toplamıyla girilebilir (ör. 312 adet için 178 m şerit); adet başı = toplam ÷ parti
+  `
+  CREATE TABLE model_cards (
+    model     TEXT PRIMARY KEY,
+    batch_qty INTEGER NOT NULL DEFAULT 1 CHECK (batch_qty >= 1)
+  );
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {

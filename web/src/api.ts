@@ -172,6 +172,8 @@ export interface ModelVariant {
 }
 export interface ModelRecipe {
   model: string;
+  /** Kart kaç adet için girildi (1 = kalemler adet başı) */
+  batchQty: number;
   items: CostItem[];
   fx: Record<string, { rate: number; date: string } | null>;
   missingFx: string[];
@@ -741,7 +743,7 @@ export const api = {
   models: () => req<ModelSummary[]>('GET', '/api/models'),
   modelRecipe: (model: string) => req<ModelRecipe>('GET', `/api/models/recipe${qs({ model })}`),
   modelTemplate: () => req<CostItem[]>('GET', '/api/models/template'),
-  saveRecipe: (model: string, items: CostItem[]) => req<ModelRecipe>('PUT', '/api/models/recipe', { model, items }),
+  saveRecipe: (model: string, items: CostItem[], batchQty = 1) => req<ModelRecipe>('PUT', '/api/models/recipe', { model, items, batchQty }),
   renameModel: (from: string, to: string) => req('POST', '/api/models/rename', { from, to }),
   createVariants: (b: {
     model: string; codePrefix: string; colors: string[]; sizes: string[]; category?: string | null; listPrice?: number | null;

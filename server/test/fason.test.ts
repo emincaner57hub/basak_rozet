@@ -91,4 +91,24 @@ describe('fason ürün', () => {
     await req('POST', '/api/models/rename', { from: 'Golf T-shirt', to: 'Golf Polo' });
     expect((await req('GET', '/api/models/recipe?model=Golf%20Polo')).items).toHaveLength(6);
   });
+  it('maliyet kartı parti toplamıyla girilebilir; masrafsız parti kartla değerlenir', async () => {
+    await req('POST', '/api/models/variants', { model: 'Polo', codePrefix: 'PL', colors: ['Siyah'], sizes: ['M'], listPrice: 100000 });
+    // 312 adet için: işçilik 312 × 500 ₺, şerit 178 m × 0,45 USD (×40) → adet başı 500 + 10,27 ₺
+    const rc = await req('PUT', '/api/models/recipe', {
+      model: 'Polo', batchQty: 312,
+      items: [
+        { stage: 'production', type: 'labor', name: 'İşçilik', qty: 312, unit: 'adet', unitPrice: 500, currency: 'TRY' },
+        { stage: 'production', type: 'ribbon', name: 'Şerit', qty: 178, unit: 'metre', unitPrice: 0.45, currency: 'USD' },
+      ],
+    });
+    expect(rc.batchQty).toBe(312);
+    expect(rc.totals.atWorkshop).toBe(50000 + Math.round((178 * 0.45 * 40 * 100) / 312));
+    expect((await req('GET', '/api/models/recipe?model=Polo')).batchQty).toBe(312);
+    // stok masrafsız (0 maliyetle) girse de kâr kart maliyetiyle hesaplanır
+    const pl = (await req<any[]>('GET', '/api/products')).find((p) => p.code === 'PL-SIYAH-M');
+    await db.query('UPDATE products SET avg_cost = 0 WHERE id = $1', [pl.id]);
+    const v = (await req('GET', '/api/models/recipe?model=Polo')).variants[0];
+    expect(v.avgCost).toBeNull();
+    expect(v.domesticMargin).toBeCloseTo((1000 - rc.totals.domestic / 100) / 1000, 3);
+  });
 });
