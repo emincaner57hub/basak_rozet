@@ -835,6 +835,8 @@ export const SUPPLIER_KIND: Record<Supplier['kind'], string> = {
 };
 export type Gender = 'women' | 'men' | 'unisex' | 'kids';
 export const GENDER_LABEL: Record<Gender, string> = { women: 'Kadın', men: 'Erkek', unisex: 'Unisex', kids: 'Çocuk' };
+/** Varyant kodundaki cinsiyet harfi (sunucudaki ile aynı) */
+export const GENDER_CODE: Record<Gender, string> = { women: 'K', men: 'E', unisex: 'U', kids: 'C' };
 export const SOURCE_LABEL: Record<Product['source'], string> = { import: 'İthal', fason: 'Fason üretim', local: 'Yerel alım' };
 export const STAGE_LABEL: Record<CostStage, string> = { production: 'Üretim (atölye çıkışı)', delivery: 'Teslim (depoya giriş)', export: 'İhracat (yurt dışı teslim)' };
 /** Maliyet kartı kalem türleri (aşamasıyla) */

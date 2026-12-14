@@ -17,6 +17,9 @@ export const STAGE_OF: Record<string, (typeof STAGES)[number]> = {
   fabric: 'production', logo: 'production', ribbon: 'production', labor: 'production', packaging: 'production', other: 'production',
   cargo: 'delivery', export: 'export', freight: 'export', storage: 'export', customs_duty: 'export', broker: 'export',
 };
+/** Varyant kodundaki cinsiyet harfi: CGT-E-BEYAZ-M */
+export const GENDER_CODE = { women: 'K', men: 'E', unisex: 'U', kids: 'C' } as const;
+const GENDER_NAME = { women: 'Kadın', men: 'Erkek', unisex: 'Unisex', kids: 'Çocuk' } as const;
 const CURRENCIES = ['TRY', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'] as const;
 
 /** Golf t-shirt gibi yeni bir model için başlangıç kalemleri (tutarlar sıfır; doldurulacak) */
@@ -163,7 +166,7 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
     return { ok: true };
   });
 
-  /** Renk × beden varyantlarını toplu aç: kod ÖNEK-RENK-BEDEN (var olan kod atlanır) */
+  /** Renk × beden varyantlarını toplu aç: kod ÖNEK-[CİNSİYET]-RENK-BEDEN (var olan kod atlanır) */
   app.post('/api/models/variants', async (req) => {
     const b = z
       .object({
@@ -192,17 +195,18 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
         .toLocaleUpperCase('tr')
         .replace(/Ç/g, 'C').replace(/Ğ/g, 'G').replace(/İ/g, 'I').replace(/Ö/g, 'O').replace(/Ş/g, 'S').replace(/Ü/g, 'U')
         .replace(/[^A-Z0-9]+/g, '');
+    const g = b.gender ?? null;
     const created: string[] = [];
     const skipped: string[] = [];
     await db.tx(async (q) => {
       for (const c of colors)
         for (const s of sizes) {
-          const code = [b.codePrefix.toUpperCase(), slug(c), slug(s)].filter(Boolean).join('-');
+          const code = [b.codePrefix.toUpperCase(), g ? GENDER_CODE[g] : '', slug(c), slug(s)].filter(Boolean).join('-');
           if ((await q.query('SELECT 1 FROM products WHERE lower(code) = lower($1)', [code])).length) {
             skipped.push(code);
             continue;
           }
-          const variant = [c, s].filter(Boolean).join(' / ') || null;
+          const variant = [g ? GENDER_NAME[g] : '', c, s].filter(Boolean).join(' / ') || null;
           await q.query(
             `INSERT INTO products(code, name, kind, category, unit, vat_rate, list_price, sellable, source, model, variant, export_price, export_currency, gender, retail_price, retail_currency)
              VALUES ($1,$2,'sale',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,

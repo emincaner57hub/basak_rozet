@@ -28,13 +28,18 @@ describe('fason ürün', () => {
   it('model, varyant, maliyet kartı, fason parti, kâr', async () => {
     const v = await req('POST', '/api/models/variants', {
       model: 'Golf T-shirt', codePrefix: 'gt', colors: ['Beyaz', 'Lacivert'], sizes: ['S', 'M'], category: 'Tekstil', listPrice: 90000, exportPrice: 30, exportCurrency: 'USD',
-      gender: 'women', retailPrice: 1499.9,
+      retailPrice: 1499.9,
     });
     expect(v.created).toEqual(['GT-BEYAZ-S', 'GT-BEYAZ-M', 'GT-LACIVERT-S', 'GT-LACIVERT-M']);
     expect((await req('POST', '/api/models/variants', { model: 'Golf T-shirt', codePrefix: 'GT', colors: ['Beyaz'], sizes: ['S', 'L'] })).skipped).toEqual(['GT-BEYAZ-S']);
+    // cinsiyet koda ve varyant adına girer; aynı renk/beden kadın ve erkek için çakışmaz
+    const ge = await req('POST', '/api/models/variants', { model: 'Golf T-shirt', codePrefix: 'GT', gender: 'men', colors: ['Beyaz'], sizes: ['S'] });
+    const gk = await req('POST', '/api/models/variants', { model: 'Golf T-shirt', codePrefix: 'GT', gender: 'women', colors: ['Beyaz'], sizes: ['S'] });
+    expect([ge.created, gk.created]).toEqual([['GT-E-BEYAZ-S'], ['GT-K-BEYAZ-S']]);
     const prods = await req<any[]>('GET', '/api/products');
     const ws = prods.find((p) => p.code === 'GT-BEYAZ-S');
-    expect(ws).toMatchObject({ model: 'Golf T-shirt', variant: 'Beyaz / S', source: 'fason', sellable: false, exportPrice: 30, exportCurrency: 'USD', gender: 'women', retailPrice: 1499.9, retailCurrency: 'TRY' });
+    expect(ws).toMatchObject({ model: 'Golf T-shirt', variant: 'Beyaz / S', source: 'fason', sellable: false, exportPrice: 30, exportCurrency: 'USD', gender: null, retailPrice: 1499.9, retailCurrency: 'TRY' });
+    expect(prods.find((p) => p.code === 'GT-K-BEYAZ-S')).toMatchObject({ gender: 'women', variant: 'Kadın / Beyaz / S', name: 'Golf T-shirt · Kadın / Beyaz / S' });
     expect(prods.find((p) => p.code === 'GT-BEYAZ-L')).toMatchObject({ gender: null, retailPrice: null, retailCurrency: null });
 
     // Maliyet kartı: kumaş 1,2 m × 5 USD = 240 ₺; logo 30; şerit 0,5 m × 10 = 5; işçilik 80; kargo 15; ihracat 1 USD = 40
@@ -57,7 +62,7 @@ describe('fason ürün', () => {
     expect(vw.domesticMargin).toBeCloseTo((900 - 370) / 900, 3);
     expect(vw.exportTry).toBe(120000);
     expect(vw.exportMargin).toBeCloseTo((1200 - 410) / 1200, 3);
-    expect((await req<any[]>('GET', '/api/models')).find((m) => m.model === 'Golf T-shirt')).toMatchObject({ variants: 5, items: 6, domestic: 37000 });
+    expect((await req<any[]>('GET', '/api/models')).find((m) => m.model === 'Golf T-shirt')).toMatchObject({ variants: 7, items: 6, domestic: 37000 });
 
     // Fason parti: 100 adet (60 + 40); gerçek faturalar: kumaş 600 USD (×40 = 24.000 ₺), logo 3.000, işçilik 8.500, kargo 1.500
     const workshop = await req('POST', '/api/suppliers', { name: 'Atölye Yıldız', kind: 'workshop' });

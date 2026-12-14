@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, COST_LABEL, GENDER_LABEL, type Gender, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
+import { api, COST_LABEL, GENDER_CODE, GENDER_LABEL, type Gender, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
 import { decText, fmtNum, fmtPct, formatTL, formatUnit, parseDec } from '../money';
 import { Link, useNav } from '../router';
 import { Badge, Empty, ErrorLine, Field, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
@@ -482,7 +482,8 @@ function VariantsDialog({ model, onClose, onDone }: { model?: string; onClose: (
         </Field>
       </div>
       <p className="mt-3 text-sm text-muted">
-        Kodlar: <span className="font-mono">{(prefix.trim() || auto).toUpperCase()}-RENK-BEDEN</span>. Varyantlar "Fason üretim" kaynaklı açılır ve hazır olana kadar müşteri
+        Kodlar: <span className="font-mono">{[(prefix.trim() || auto).toUpperCase(), gender ? GENDER_CODE[gender] : '', 'RENK', 'BEDEN'].filter(Boolean).join('-')}</span>
+        {gender ? ` (${GENDER_CODE[gender]} = ${GENDER_LABEL[gender]})` : ''}. Varyantlar "Fason üretim" kaynaklı açılır ve hazır olana kadar müşteri
         portalında görünmez (Ürünler'den "Satılabilir" işaretlenir). Var olan kodlar atlanır.
       </p>
     </Modal>
