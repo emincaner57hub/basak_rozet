@@ -3,6 +3,7 @@ import { api, type CatalogItem, type OrderDetail } from '../api';
 import { Link, queryParam, useNav } from '../router';
 import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, Page, SearchSelect, useLoad, useToast } from '../ui';
 import { fmtNum, formatTL, formatUnit, today, trDate } from '../money';
+import { AssortPicker } from './Consign';
 
 export function DispatchesPage() {
   const [filter, setFilter] = useState<'all' | '0'>('all');
@@ -100,6 +101,7 @@ export function DispatchNewPage() {
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [assort, setAssort] = useState(false);
 
   useEffect(() => {
     if (!orderId) return;
@@ -232,6 +234,11 @@ export function DispatchNewPage() {
           <button className="btn btn-sm" disabled={!customerId} onClick={() => setLines((ls) => [...ls, { key: k++, productId: null, qty: 1 }])}>
             + Ürün satırı
           </button>
+          {!orderId && (
+            <button className="btn btn-sm" disabled={!customerId} onClick={() => setAssort(true)}>
+              + Asorti set
+            </button>
+          )}
           {promos.map((p) => (
             <button key={p.id} className="btn btn-sm" onClick={() => setLines((ls) => [...ls, { key: k++, productId: p.id, qty: 1 }])}>
               + {p.name}
@@ -246,6 +253,24 @@ export function DispatchNewPage() {
         const p = l.productId ? byId.get(l.productId) : undefined;
         return p && (l.qty ?? 0) > p.onHand;
       }) && <p className="mt-3 text-sm text-warn">Bazı ürünlerde stok yetersiz görünüyor. Kaydederseniz stok eksiye düşer (alım partisi henüz girilmemiş olabilir).</p>}
+      {assort && (
+        <AssortPicker
+          onClose={() => setAssort(false)}
+          onAdd={(add) => {
+            // aynı ürün zaten varsa adedi artır
+            setLines((ls) => {
+              const next = ls.filter((l) => l.productId || l.qty !== 1);
+              for (const a of add) {
+                const ex = next.find((l) => l.productId === a.productId && !l.orderLineId);
+                if (ex) ex.qty = (ex.qty ?? 0) + a.qty;
+                else next.push({ key: k++, productId: a.productId, qty: a.qty });
+              }
+              return [...next];
+            });
+            setAssort(false);
+          }}
+        />
+      )}
       <div className="mt-4 flex items-center justify-end gap-2">
         {err && <span className="mr-auto text-sm text-bad">{err}</span>}
         <button className="btn" onClick={() => history.back()}>

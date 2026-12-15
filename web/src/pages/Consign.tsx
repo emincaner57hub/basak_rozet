@@ -534,3 +534,123 @@ export function ConsignPage() {
     </Page>
   );
 }
+
+/**
+ * Asorti set seçici (irsaliye için): model seçilir, her renge kaç set gideceği yazılır;
+ * adetler asorti oranıyla çarpılıp satır olarak eklenir (ör. 2 set 1-2-2-1 → S 2, M 4, L 4, XL 2).
+ */
+export function AssortPicker({ onClose, onAdd }: { onClose: () => void; onAdd: (lines: { productId: number; qty: number }[]) => void }) {
+  const models = useLoad(() => api.models(), []);
+  const [model, setModel] = useState('');
+  const [rc, setRc] = useState<ModelRecipe | null>(null);
+  const [sets, setSets] = useState<Record<string, number | null>>({});
+  const [all, setAll] = useState<number | null>(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    setRc(null);
+    setSets({});
+    setAll(null);
+    if (model) api.modelRecipe(model).then(setRc, (e) => setErr(e.message));
+  }, [model]);
+  const variants = (rc?.variants ?? []).filter((v) => v.active);
+  const g = gridOf(variants);
+  const ratioOf = (row: string, size: string) => rc?.assort.find((a) => a.rowKey === row && a.size === size)?.ratio ?? 0;
+  const rows = g.rows.filter((r) => g.sizes.some((s) => ratioOf(r, s) > 0));
+  const need = (r: string, s: string) => (sets[r] ?? 0) * ratioOf(r, s);
+  const lines = rows.flatMap((r) => g.sizes.map((s) => ({ v: g.at(r, s), qty: need(r, s) }))).filter((x) => x.v && x.qty > 0).map((x) => ({ productId: x.v!.id, qty: x.qty }));
+  const total = lines.reduce((t, l) => t + l.qty, 0);
+  const totalSets = rows.reduce((t, r) => t + (sets[r] ?? 0), 0);
+  const short = lines.filter((l) => l.qty > (variants.find((v) => v.id === l.productId)?.onHand ?? 0)).length;
+  const withAssort = (models.data ?? []).filter((m) => m.items > 0);
+  return (
+    <Modal
+      title="Asorti set ekle"
+      onClose={onClose}
+      width={860}
+      footer={
+        <>
+          {err && <span className="mr-auto text-sm text-bad">{err}</span>}
+          <span className="mr-auto text-sm text-muted">{total ? `${fmtNum(totalSets)} set · ${fmtNum(total)} adet` : ''}</span>
+          <button className="btn" onClick={onClose}>
+            Vazgeç
+          </button>
+          <button className="btn btn-primary" disabled={!total} onClick={() => onAdd(lines)}>
+            İrsaliyeye ekle
+          </button>
+        </>
+      }
+    >
+      <div className="mb-3 flex items-end gap-3">
+        <Field label="Model" className="w-72">
+          <select className="input" value={model} onChange={(e) => setModel(e.target.value)} autoFocus>
+            <option value="">Seçin</option>
+            {withAssort.map((m) => (
+              <option key={m.model}>{m.model}</option>
+            ))}
+          </select>
+        </Field>
+        {rows.length > 1 && (
+          <Field label="Tüm renklere" className="w-40">
+            <div className="flex gap-1">
+              <IntInput value={all} onChange={setAll} ariaLabel="Tüm renklere set" />
+              <button className="btn" disabled={!all} onClick={() => setSets(Object.fromEntries(rows.map((r) => [r, all])))}>
+                ↓
+              </button>
+            </div>
+          </Field>
+        )}
+      </div>
+      {rc && !rows.length && (
+        <p className="text-sm text-muted">
+          Bu modelde asorti tanımlı değil. Model sayfasının altındaki <b>Asorti matrisi</b> bölümünden oranları girin.
+        </p>
+      )}
+      {rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-line">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Renk</th>
+                <th className="w-28 text-right">Set</th>
+                {g.sizes.map((s) => (
+                  <th key={s} className="w-20 text-right">
+                    {s || 'Adet'}
+                  </th>
+                ))}
+                <th className="w-24 text-right">Depoda</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const st = rc!.assortStatus.find((a) => a.row === r);
+                return (
+                  <tr key={r}>
+                    <td className="font-medium">
+                      {r}
+                      <div className="text-xs font-normal text-muted">asorti {g.sizes.filter((s) => ratioOf(r, s) > 0).map((s) => `${ratioOf(r, s)}${s}`).join('-')}</div>
+                    </td>
+                    <td>
+                      <IntInput value={sets[r] ?? null} onChange={(n) => setSets((x) => ({ ...x, [r]: n }))} ariaLabel={`${r} set`} />
+                    </td>
+                    {g.sizes.map((s) => {
+                      const v = g.at(r, s);
+                      const n = need(r, s);
+                      const bad = v && n > v.onHand;
+                      return (
+                        <td key={s} className={`tabular text-right ${bad ? 'font-semibold text-bad' : n ? '' : 'text-muted'}`} title={v ? `depoda ${v.onHand}` : undefined}>
+                          {n ? fmtNum(n) : '—'}
+                        </td>
+                      );
+                    })}
+                    <td className="tabular text-right text-sm text-muted">{st ? `${fmtNum(st.packs)} set` : '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {short > 0 && <p className="mt-2 text-sm text-bad">Kırmızı bedenlerde depoda yeterli stok yok.</p>}
+    </Modal>
+  );
+}
