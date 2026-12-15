@@ -415,6 +415,7 @@ export function ProductPage({ id }: { id: number }) {
                   {m.dispatchId && <Link to={`/sevkiyat/${m.dispatchId}`}>{m.dispatchNo}</Link>}
                   {m.dispatchId && <span className="text-muted"> · {m.customerName}</span>}
                   {m.note && <span className="text-muted">{m.note}</span>}
+                  {m.userName && <span className="text-muted"> · {m.userName}</span>}
                 </td>
                 <td className={`tabular text-right font-medium ${m.qty < 0 ? 'text-bad' : 'text-ok'}`}>
                   {m.qty > 0 ? '+' : ''}

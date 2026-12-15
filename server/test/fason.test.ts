@@ -121,4 +121,18 @@ describe('fason ürün', () => {
     const other = (await req<any[]>('GET', '/api/products')).find((p) => p.model && p.model !== 'Polo');
     await expect(req('PUT', '/api/models/prices', { model: 'Polo', items: [{ id: other.id, listPrice: 1, retailPrice: null, retailCurrency: null, exportPrice: null, exportCurrency: null }] })).rejects.toThrow();
   });
+  it('model tablosundan stok düzeltme: fark, kim ve geçmiş', async () => {
+    const rc = await req('GET', '/api/models/recipe?model=Polo');
+    const v = rc.variants[0];
+    const r = await req('PUT', '/api/models/stock', { model: 'Polo', date: todayTr(), note: 'depo sayımı', items: [{ id: v.id, counted: v.onHand + 25 }] });
+    expect(r.changed).toEqual([{ code: 'PL-SIYAH-M', from: v.onHand, to: v.onHand + 25 }]);
+    expect(r.recipe.variants[0].onHand).toBe(v.onHand + 25);
+    expect(r.recipe.variants[0].avgCost).toBeCloseTo(rc.totals.domestic, 0); // maliyet yoktu → kart maliyeti
+    await req('PUT', '/api/models/stock', { model: 'Polo', date: todayTr(), items: [{ id: v.id, counted: 5 }] });
+    const log = await req<any[]>('GET', '/api/models/stock-log?model=Polo');
+    expect(log).toHaveLength(2);
+    expect(log[0]).toMatchObject({ code: 'PL-SIYAH-M', qty: 5 - (v.onHand + 25), note: `Stok düzeltme: ${v.onHand + 25} → 5` });
+    expect(log[1].note).toBe(`Stok düzeltme: ${v.onHand} → ${v.onHand + 25} · depo sayımı`);
+    expect(log[0].userName).toBeTruthy();
+  });
 });

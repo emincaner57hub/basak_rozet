@@ -527,6 +527,10 @@ const MIGRATIONS: string[] = [
     batch_qty INTEGER NOT NULL DEFAULT 1 CHECK (batch_qty >= 1)
   );
   `,
+  // 15 — Stok hareketini kim girdi (sayım / elle düzeltme geçmişi için)
+  `
+  ALTER TABLE stock_moves ADD COLUMN created_by INTEGER REFERENCES users(id);
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {

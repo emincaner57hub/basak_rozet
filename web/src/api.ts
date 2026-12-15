@@ -640,6 +640,18 @@ export interface StockMove {
   customerName: string | null;
   isPromo: boolean | null;
   balance: number;
+  createdAt: string;
+  userName: string | null;
+}
+export interface StockLogRow {
+  id: number;
+  date: string;
+  qty: number;
+  note: string | null;
+  createdAt: string;
+  code: string;
+  variant: string | null;
+  userName: string | null;
 }
 export interface User {
   id: number;
@@ -746,6 +758,9 @@ export const api = {
   saveRecipe: (model: string, items: CostItem[], batchQty = 1) => req<ModelRecipe>('PUT', '/api/models/recipe', { model, items, batchQty }),
   saveModelPrices: (model: string, items: { id: number; listPrice: number | null; retailPrice: number | null; retailCurrency: string | null; exportPrice: number | null; exportCurrency: string | null }[]) =>
     req<ModelRecipe>('PUT', '/api/models/prices', { model, items }),
+  saveModelStock: (model: string, date: string, items: { id: number; counted: number }[], note?: string | null) =>
+    req<{ changed: { code: string; from: number; to: number }[]; recipe: ModelRecipe }>('PUT', '/api/models/stock', { model, date, items, note }),
+  modelStockLog: (model: string) => req<StockLogRow[]>('GET', `/api/models/stock-log${qs({ model })}`),
   renameModel: (from: string, to: string) => req('POST', '/api/models/rename', { from, to }),
   createVariants: (b: {
     model: string; codePrefix: string; colors: string[]; sizes: string[]; category?: string | null; listPrice?: number | null;

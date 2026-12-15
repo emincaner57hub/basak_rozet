@@ -54,7 +54,7 @@ export function buildApp({ db, now = () => new Date(), webDist, sessionSecret, s
       return { ok: true, db: db.kind, version: VERSION };
     });
     registerCustomers(app, { db });
-    registerProducts(app, { db });
+    registerProducts(app, { db, currentUser });
     registerLots(app, { db });
     registerOrders(app, { db, currentUser, now });
     registerDispatches(app, { db });
@@ -64,7 +64,7 @@ export function buildApp({ db, now = () => new Date(), webDist, sessionSecret, s
     registerSettings(app, { db });
     registerCari(app, { db, edmFetcher });
     registerFx(app, { db, fetcher: fxFetcher });
-    registerModels(app, { db });
+    registerModels(app, { db, currentUser });
     registerPortal(app, { db, secret: sessionSecret, now, secureCookies });
   });
 

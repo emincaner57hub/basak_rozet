@@ -70,7 +70,7 @@ const mapProduct = (r: Row) => ({
   committed: r.committed ?? 0,
 });
 
-export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
+export function registerProducts(app: FastifyInstance, { db, currentUser }: { db: Db; currentUser?: (r: object) => { id: number } | null }) {
   app.get('/api/products', async (req) => {
     const q = z.object({ q: z.string().max(80).optional(), all: z.enum(['1']).optional(), kind: z.enum(['sale', 'promo']).optional() }).parse(req.query);
     const rows = await db.query<Row>(
@@ -139,12 +139,13 @@ export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
   app.get('/api/products/:id/moves', async (req) => {
     const id = idParam(req.params);
     const rows = await db.query<Row & { qty: number }>(
-      `SELECT m.id, m.date, m.qty, m.kind, m.unit_cost "unitCost", m.note,
+      `SELECT m.id, m.date, m.qty, m.kind, m.unit_cost "unitCost", m.note, m.created_at "createdAt", u.name "userName",
               t.no "lotNo", t.id "lotId", s.name "supplierName",
               d.no "dispatchNo", d.id "dispatchId", c.name "customerName", dl.is_promo "isPromo"
        FROM stock_moves m
        LEFT JOIN lot_lines ll ON ll.id = m.lot_line_id LEFT JOIN lots t ON t.id = ll.lot_id LEFT JOIN suppliers s ON s.id = t.supplier_id
        LEFT JOIN dispatch_lines dl ON dl.id = m.dispatch_line_id LEFT JOIN dispatches d ON d.id = dl.dispatch_id LEFT JOIN customers c ON c.id = d.customer_id
+       LEFT JOIN users u ON u.id = m.created_by
        WHERE m.product_id = $1 ORDER BY m.date, m.id`,
       [id],
     );
@@ -170,13 +171,14 @@ export function registerProducts(app: FastifyInstance, { db }: { db: Db }) {
       if (!p) throw fail(404, 'Ürün bulunamadı');
       const delta = b.counted != null ? b.counted - p.on_hand : b.qty!;
       if (!delta) return { delta: 0 };
-      await q.query(`INSERT INTO stock_moves(product_id, date, qty, kind, unit_cost, fixed_cost, note) VALUES ($1,$2,$3,'adjust',$4,$5,$6)`, [
+      await q.query(`INSERT INTO stock_moves(product_id, date, qty, kind, unit_cost, fixed_cost, note, created_by) VALUES ($1,$2,$3,'adjust',$4,$5,$6,$7)`, [
         id,
         b.date,
         delta,
         delta > 0 ? (b.unitCost ?? null) : null,
         delta > 0 && b.unitCost != null,
-        b.note ?? (b.counted != null ? `Sayım: ${b.counted}` : null),
+        b.note ?? (b.counted != null ? `Sayım: ${p.on_hand} → ${b.counted}` : null),
+        currentUser?.(req)?.id ?? null,
       ]);
       await recalc(q, [id]);
       return { delta };

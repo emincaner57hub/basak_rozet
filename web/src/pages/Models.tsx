@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, COST_LABEL, GENDER_CODE, GENDER_LABEL, type Gender, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
-import { decText, fmtNum, fmtPct, formatTL, formatUnit, moneyText, parseDec, parseMoney } from '../money';
+import { decText, fmtNum, fmtPct, formatTL, formatUnit, moneyText, parseDec, parseMoney, today, trDate } from '../money';
 import { Link, useNav } from '../router';
-import { Badge, Empty, ErrorLine, Field, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
+import { Badge, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
 
 /**
  * Modeller ve maliyet (12.12.2026): ürün ailesi (ör. Golf T-shirt), renk × beden varyantları, bir adedin maliyet kartı
@@ -88,6 +88,8 @@ export function ModelPage({ model }: { model: string }) {
   const [rename, setRename] = useState(false);
   const [batchText, setBatchText] = useState('1');
   const [editPrices, setEditPrices] = useState(false);
+  const [editStock, setEditStock] = useState(false);
+  const [logKey, setLogKey] = useState(0);
   const load = async () => {
     const r = await api.modelRecipe(model);
     setRc(r);
@@ -310,12 +312,30 @@ export function ModelPage({ model }: { model: string }) {
       <div className="mb-2 flex items-center gap-2">
         <h3 className="text-sm font-semibold">Varyantlar ve kâr</h3>
         <span className="flex-1" />
-        {!editPrices && !!rc?.variants.length && (
-          <button className="btn btn-sm" onClick={() => setEditPrices(true)}>
-            Fiyatları düzenle
-          </button>
+        {!editPrices && !editStock && !!rc?.variants.length && (
+          <>
+            <button className="btn btn-sm" onClick={() => setEditStock(true)}>
+              Stoğu düzenle
+            </button>
+            <button className="btn btn-sm" onClick={() => setEditPrices(true)}>
+              Fiyatları düzenle
+            </button>
+          </>
         )}
       </div>
+      {editStock && rc && (
+        <StockEditor
+          model={model}
+          variants={rc.variants}
+          onCancel={() => setEditStock(false)}
+          onSaved={(r, n) => {
+            setRc(r);
+            setEditStock(false);
+            setLogKey((x) => x + 1);
+            toast(n ? `${n} varyantın stoğu güncellendi` : 'Değişiklik yok');
+          }}
+        />
+      )}
       {editPrices && rc && (
         <PriceEditor
           model={model}
@@ -328,7 +348,7 @@ export function ModelPage({ model }: { model: string }) {
           }}
         />
       )}
-      <div className={`card overflow-x-auto ${editPrices ? 'hidden' : ''}`}>
+      <div className={`card overflow-x-auto ${editPrices || editStock ? 'hidden' : ''}`}>
         <table className="tbl">
           <thead>
             <tr>
@@ -368,8 +388,9 @@ export function ModelPage({ model }: { model: string }) {
         {rc && !rc.variants.length && <Empty>Bu modelin varyantı yok. "+ Varyant (renk × beden)" ile ekleyin.</Empty>}
       </div>
       <p className="mt-2 text-xs text-muted">
-        Kâr, kaydedilmiş maliyet kartı ve varyantın gerçek (stok ortalaması) maliyetiyle hesaplanır; fiyatlar ürün kartından (Ürünler ve stok) değişir.
+        Kâr, kaydedilmiş maliyet kartı ve varyantın gerçek (stok ortalaması) maliyetiyle hesaplanır.
       </p>
+      <StockLog key={logKey} model={model} />
 
       {addVar && (
         <VariantsDialog
@@ -383,6 +404,125 @@ export function ModelPage({ model }: { model: string }) {
       )}
       {rename && <RenameDialog from={model} onClose={() => setRename(false)} onDone={(to) => go(`/modeller/${encodeURIComponent(to)}`)} />}
     </Page>
+  );
+}
+
+/** Stoğu tablo üzerinde düzeltme: yeni miktar yazılır, fark kim / ne zaman bilgisiyle kayda geçer */
+function StockEditor({ model, variants, onCancel, onSaved }: { model: string; variants: ModelRecipe['variants']; onCancel: () => void; onSaved: (r: ModelRecipe, changed: number) => void }) {
+  const [counts, setCounts] = useState<Record<number, number | null>>(() => Object.fromEntries(variants.map((v) => [v.id, v.onHand])));
+  const [date, setDate] = useState(today());
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const diffs = variants.map((v) => ({ v, to: counts[v.id], d: counts[v.id] == null ? 0 : counts[v.id]! - v.onHand }));
+  const nChanged = diffs.filter((x) => x.d !== 0).length;
+  async function save() {
+    setBusy(true);
+    setErr('');
+    try {
+      const items = diffs.filter((x) => x.d !== 0 && x.to != null).map((x) => ({ id: x.v.id, counted: x.to! }));
+      const r = await api.saveModelStock(model, date, items, note.trim() || null);
+      onSaved(r.recipe, r.changed.length);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="card overflow-x-auto">
+      <div className="flex flex-wrap items-end gap-3 p-3">
+        <Field label="Tarih">
+          <input type="date" className="input" value={date} onChange={(e) => setDate(e.target.value)} />
+        </Field>
+        <Field label="Açıklama (isteğe bağlı)" className="min-w-[16rem] flex-1">
+          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="ör. depo sayımı, ilk stok girişi" />
+        </Field>
+      </div>
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>Varyant</th>
+            <th className="w-24 text-right">Şu an</th>
+            <th className="w-32 text-right">Yeni miktar</th>
+            <th className="w-24 text-right">Fark</th>
+          </tr>
+        </thead>
+        <tbody>
+          {diffs.map(({ v, d }) => (
+            <tr key={v.id} className={d ? 'bg-brand/5' : ''}>
+              <td>
+                <span className="font-medium">{v.variant ?? v.name}</span> <span className="text-xs text-muted">{v.code}</span>
+              </td>
+              <td className="tabular text-right text-muted">{fmtNum(v.onHand)}</td>
+              <td>
+                <IntInput value={counts[v.id] ?? null} onChange={(x) => setCounts((c) => ({ ...c, [v.id]: x != null && x < 0 ? 0 : x }))} ariaLabel={`${v.code} yeni miktar`} />
+              </td>
+              <td className={`tabular text-right font-semibold ${d > 0 ? 'text-ok' : d < 0 ? 'text-bad' : 'text-muted'}`}>{d > 0 ? `+${fmtNum(d)}` : d ? fmtNum(d) : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="flex items-center gap-2 p-3">
+        <span className="text-xs text-muted">Yeni miktarı yazın; fark, tarih ve sizin adınızla stok geçmişine kaydedilir. Satış ve partiler buradan değil, kendi belgelerinden girer.</span>
+        <span className="flex-1" />
+        {err && <span className="text-sm text-bad">{err}</span>}
+        <button className="btn" onClick={onCancel}>
+          Vazgeç
+        </button>
+        <button className="btn btn-primary" disabled={!nChanged || busy} onClick={save}>
+          {nChanged ? `${nChanged} değişikliği kaydet` : 'Değişiklik yok'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Modelin elle yapılan stok değişiklikleri: ne zaman, kim, hangi varyant, eski → yeni */
+function StockLog({ model }: { model: string }) {
+  const { data } = useLoad(() => api.modelStockLog(model), [model]);
+  const [open, setOpen] = useState(false);
+  if (!data?.length) return null;
+  const shown = open ? data : data.slice(0, 5);
+  return (
+    <div className="mt-6">
+      <h3 className="mb-2 text-sm font-semibold">Stok değişiklik geçmişi</h3>
+      <div className="card overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th className="w-40">Kayıt zamanı</th>
+              <th className="w-28">Tarih</th>
+              <th>Varyant</th>
+              <th className="w-20 text-right">Fark</th>
+              <th>Açıklama</th>
+              <th className="w-36">Kim</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={r.id}>
+                <td className="text-sm text-muted">{new Date(r.createdAt).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}</td>
+                <td className="text-sm">{trDate(r.date)}</td>
+                <td>
+                  <span className="font-medium">{r.variant ?? r.code}</span> <span className="text-xs text-muted">{r.code}</span>
+                </td>
+                <td className={`tabular text-right font-semibold ${r.qty > 0 ? 'text-ok' : 'text-bad'}`}>{r.qty > 0 ? `+${fmtNum(r.qty)}` : fmtNum(r.qty)}</td>
+                <td className="text-sm">{r.note ?? '—'}</td>
+                <td className="text-sm">{r.userName ?? <span className="text-muted">—</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {data.length > 5 && (
+          <div className="p-2 text-center">
+            <button className="text-sm text-brand" onClick={() => setOpen(!open)}>
+              {open ? 'Daha az göster' : `Tümünü göster (${data.length})`}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

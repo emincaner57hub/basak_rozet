@@ -3,7 +3,8 @@ import { z } from 'zod';
 import type { Db, Queryable } from './db.js';
 import { todayTr } from './db.js';
 import { rateOn } from './fx.js';
-import { fail, optText, type Row } from './lib.js';
+import { daySchema, fail, optText, type Row } from './lib.js';
+import { recalc } from './costing.js';
 
 /**
  * Modeller (ürün aileleri) ve maliyet kartı (12.12.2026: fason golf t-shirt).
@@ -120,7 +121,7 @@ export async function recipe(q: Queryable, model: string) {
   };
 }
 
-export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
+export function registerModels(app: FastifyInstance, { db, currentUser }: { db: Db; currentUser?: (r: object) => { id: number } | null }) {
   app.get('/api/models', async () => {
     const rows = await db.query<{ model: string; n: number; active: number; source: string | null; on_hand: number; cat: string | null; gender: string | null }>(
       `SELECT p.model, COUNT(*)::int n, COUNT(*) FILTER (WHERE p.active)::int active, MAX(p.source) source, MAX(p.category) cat,
@@ -193,6 +194,53 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
       }
     });
     return recipe(db, b.model);
+  });
+
+  /** Stoğu toplu düzelt (sayım): her varyant için yeni miktar; fark 'adjust' hareketi olarak, kim / ne zaman ile yazılır */
+  app.put('/api/models/stock', async (req) => {
+    const b = z
+      .object({
+        model: z.string().trim().min(1).max(80),
+        date: daySchema,
+        note: optText(200),
+        items: z.array(z.object({ id: z.number().int().positive(), counted: z.number().int().min(0).max(10_000_000) })).max(500),
+      })
+      .parse(req.body);
+    const by = currentUser?.(req)?.id ?? null;
+    const changed: { code: string; from: number; to: number }[] = [];
+    await db.tx(async (q) => {
+      const rc = await recipe(q, b.model);
+      for (const i of b.items) {
+        const [p] = await q.query<{ code: string; avg_cost: number | null; on_hand: number }>(
+          `SELECT p.code, p.avg_cost, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0)::int on_hand
+           FROM products p WHERE p.id = $1 AND p.model = $2 FOR UPDATE`,
+          [i.id, b.model],
+        );
+        if (!p) throw fail(400, 'Ürün bu modele ait değil');
+        const delta = i.counted - Number(p.on_hand);
+        if (!delta) continue;
+        // artışta ortalama maliyet yoksa maliyet kartının Türkiye maliyeti kullanılır
+        const cardCost = delta > 0 && !(Number(p.avg_cost) > 0) && rc.totals.domestic > 0 ? rc.totals.domestic : null;
+        await q.query(
+          `INSERT INTO stock_moves(product_id, date, qty, kind, unit_cost, fixed_cost, note, created_by) VALUES ($1,$2,$3,'adjust',$4,$5,$6,$7)`,
+          [i.id, b.date, delta, cardCost, cardCost != null, [`Stok düzeltme: ${p.on_hand} → ${i.counted}`, b.note].filter(Boolean).join(' · '), by],
+        );
+        await recalc(q, [i.id]);
+        changed.push({ code: p.code, from: Number(p.on_hand), to: i.counted });
+      }
+    });
+    return { changed, recipe: await recipe(db, b.model) };
+  });
+
+  /** Modelin elle stok değişiklikleri (en yeni önce) */
+  app.get('/api/models/stock-log', async (req) => {
+    const { model } = z.object({ model: z.string().trim().min(1).max(80) }).parse(req.query);
+    return db.query<Row>(
+      `SELECT m.id, m.date, m.qty, m.note, m.created_at "createdAt", p.code, p.variant, u.name "userName"
+       FROM stock_moves m JOIN products p ON p.id = m.product_id LEFT JOIN users u ON u.id = m.created_by
+       WHERE p.model = $1 AND m.kind = 'adjust' ORDER BY m.created_at DESC, m.id DESC LIMIT 300`,
+      [model],
+    );
   });
 
   /** Model adını değiştir (varyantlar ve maliyet kartı birlikte) */
