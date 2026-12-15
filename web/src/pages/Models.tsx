@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, COST_LABEL, GENDER_CODE, GENDER_LABEL, type Gender, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
 import { decText, fmtNum, fmtPct, formatTL, formatUnit, moneyText, parseDec, parseMoney, today, trDate } from '../money';
 import { Link, useNav } from '../router';
+import { gridOf, TransferDialog } from './Consign';
 import { Badge, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
 
 /**
@@ -90,6 +91,7 @@ export function ModelPage({ model }: { model: string }) {
   const [editPrices, setEditPrices] = useState(false);
   const [editStock, setEditStock] = useState(false);
   const [logKey, setLogKey] = useState(0);
+  const [transfer, setTransfer] = useState<'consign_out' | 'abroad_out' | null>(null);
   const load = async () => {
     const r = await api.modelRecipe(model);
     setRc(r);
@@ -314,6 +316,12 @@ export function ModelPage({ model }: { model: string }) {
         <span className="flex-1" />
         {!editPrices && !editStock && !!rc?.variants.length && (
           <>
+            <button className="btn btn-sm" onClick={() => setTransfer('abroad_out')}>
+              Yurt dışına gönder
+            </button>
+            <button className="btn btn-sm" onClick={() => setTransfer('consign_out')}>
+              Mağazaya ver (konsinye)
+            </button>
             <button className="btn btn-sm" onClick={() => setEditStock(true)}>
               Stoğu düzenle
             </button>
@@ -353,7 +361,9 @@ export function ModelPage({ model }: { model: string }) {
           <thead>
             <tr>
               <th>Varyant</th>
-              <th className="text-right">Stok</th>
+              <th className="text-right" title="Ana depo">Depo</th>
+              <th className="text-right" title="Mağazalarda konsinye">Konsinye</th>
+              <th className="text-right" title="Yurt dışı depo">Yurt dışı</th>
               <th className="text-right" title="Fason partilerinden gelen gerçek ortalama maliyet">Gerçek maliyet</th>
               <th className="text-right" title="KDV hariç, toptan">Yurt içi fiyat</th>
               <th className="text-right" title="Tavsiye edilen perakende satış fiyatı, KDV dahil">Tavsiye perakende</th>
@@ -370,6 +380,8 @@ export function ModelPage({ model }: { model: string }) {
                   {!v.active && <Badge tone="muted">pasif</Badge>}
                 </td>
                 <td className="tabular text-right">{fmtNum(v.onHand)}</td>
+                <td className="tabular text-right">{v.consignQty ? fmtNum(v.consignQty) : <span className="text-muted">—</span>}</td>
+                <td className="tabular text-right">{v.abroadQty ? fmtNum(v.abroadQty) : <span className="text-muted">—</span>}</td>
                 <td className="tabular text-right" title={v.avgCost == null ? 'Gerçek fatura girilmedi; maliyet kartı kullanılıyor' : undefined}>
                   {v.avgCost != null ? formatUnit(v.avgCost) : <span className="text-muted">kart: {formatUnit(live.domestic)}</span>}
                 </td>
@@ -390,7 +402,27 @@ export function ModelPage({ model }: { model: string }) {
       <p className="mt-2 text-xs text-muted">
         Kâr, kaydedilmiş maliyet kartı ve varyantın gerçek (stok ortalaması) maliyetiyle hesaplanır.
       </p>
+      {rc && rc.variants.length > 0 && (
+        <AssortMatrix
+          rc={rc}
+          onSaved={(r) => {
+            setRc(r);
+            toast('Asorti kaydedildi');
+          }}
+        />
+      )}
       <StockLog key={logKey} model={model} />
+      {transfer && (
+        <TransferDialog
+          type={transfer}
+          model={model}
+          onClose={() => setTransfer(null)}
+          onDone={() => {
+            setTransfer(null);
+            load();
+          }}
+        />
+      )}
 
       {addVar && (
         <VariantsDialog
@@ -404,6 +436,150 @@ export function ModelPage({ model }: { model: string }) {
       )}
       {rename && <RenameDialog from={model} onClose={() => setRename(false)} onDone={(to) => go(`/modeller/${encodeURIComponent(to)}`)} />}
     </Page>
+  );
+}
+
+/**
+ * Asorti matrisi: her satır (cinsiyet / renk) için beden oranı, ör. 1S-2M-2L-1XL. Yanında ana depo stoğu:
+ * tam asorti sayısı ve oranı bozan artanlar (kırmızı). Bozulan asortiler Tekstil panelinde uyarı olur.
+ */
+function AssortMatrix({ rc, onSaved }: { rc: ModelRecipe; onSaved: (r: ModelRecipe) => void }) {
+  const variants = rc.variants.filter((v) => v.active);
+  const g = gridOf(variants);
+  const init = () => Object.fromEntries(rc.assort.map((a) => [`${a.rowKey}|${a.size}`, a.ratio]));
+  const [ratio, setRatio] = useState<Record<string, number | null>>(init);
+  const [all, setAll] = useState<Record<string, number | null>>({});
+  const [dirty, setDirty] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    setRatio(init());
+    setDirty(false);
+  }, [rc.model, JSON.stringify(rc.assort)]);
+  const st = (row: string) => rc.assortStatus.find((a) => a.row === row);
+  const set = (k: string, v: number | null) => {
+    setRatio((x) => ({ ...x, [k]: v }));
+    setDirty(true);
+  };
+  async function save() {
+    setErr('');
+    try {
+      const items = g.rows.flatMap((r) => g.sizes.map((s) => ({ rowKey: r, size: s, ratio: ratio[`${r}|${s}`] ?? 0 }))).filter((x) => x.ratio > 0);
+      onSaved(await api.saveAssort(rc.model, items));
+      setDirty(false);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }
+  return (
+    <div className="mt-6">
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className="text-sm font-semibold">Asorti matrisi</h3>
+        <span className="text-xs text-muted">Mağazaya verirken kullandığınız beden oranı (ör. 1S-2M-2L-1XL). Depo stoğu bu orana göre kaç tam asorti ediyor, gösterir.</span>
+      </div>
+      <div className="card overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th rowSpan={2}>Renk</th>
+              <th colSpan={g.sizes.length} className="text-center">
+                Asorti oranı
+              </th>
+              <th colSpan={g.sizes.length} className="border-l border-line text-center">
+                Depo stoğu
+              </th>
+              <th rowSpan={2} className="w-24 text-right">
+                Tam asorti
+              </th>
+              <th rowSpan={2} className="w-28">
+                Durum
+              </th>
+            </tr>
+            <tr>
+              {g.sizes.map((s) => (
+                <th key={`r${s}`} className="w-20 text-right">
+                  {s || 'Adet'}
+                </th>
+              ))}
+              {g.sizes.map((s, i) => (
+                <th key={`s${s}`} className={`w-16 text-right ${i === 0 ? 'border-l border-line' : ''}`}>
+                  {s || 'Adet'}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr className="bg-brand/5">
+              <td>
+                <div className="font-semibold">Tümü</div>
+                <button
+                  className="btn btn-sm mt-1"
+                  disabled={!g.sizes.some((s) => all[s])}
+                  onClick={() => {
+                    setRatio((x) => {
+                      const n = { ...x };
+                      for (const r of g.rows) for (const s of g.sizes) if (all[s] != null && g.at(r, s)) n[`${r}|${s}`] = all[s]!;
+                      return n;
+                    });
+                    setDirty(true);
+                  }}
+                >
+                  ↓ Tümüne uygula
+                </button>
+              </td>
+              {g.sizes.map((s) => (
+                <td key={s}>
+                  <IntInput value={all[s] ?? null} onChange={(v) => setAll((x) => ({ ...x, [s]: v }))} ariaLabel={`Tümü ${s} oranı`} />
+                </td>
+              ))}
+              <td colSpan={g.sizes.length + 2} className="border-l border-line text-sm text-muted">
+                Üst satıra oranı yazıp tüm renklere uygulayın; farklı olan rengi ayrıca değiştirin.
+              </td>
+            </tr>
+            {g.rows.map((r) => {
+              const s0 = st(r);
+              return (
+                <tr key={r}>
+                  <td className="font-medium">{r}</td>
+                  {g.sizes.map((s) => (
+                    <td key={s}>{g.at(r, s) ? <IntInput value={ratio[`${r}|${s}`] ?? null} onChange={(v) => set(`${r}|${s}`, v)} ariaLabel={`${r} ${s} oranı`} /> : <span className="text-muted">—</span>}</td>
+                  ))}
+                  {g.sizes.map((s, i) => {
+                    const v = g.at(r, s);
+                    const c = s0?.cells.find((x) => x.size === s);
+                    const left = c && c.leftover > 0;
+                    return (
+                      <td key={s} className={`tabular text-right ${i === 0 ? 'border-l border-line' : ''} ${left ? 'font-semibold text-bad' : ''}`} title={left ? `${c!.leftover} adet asorti dışında kalıyor` : undefined}>
+                        {v ? fmtNum(v.onHand) : '—'}
+                      </td>
+                    );
+                  })}
+                  <td className="tabular text-right font-semibold">{s0 ? fmtNum(s0.packs) : '—'}</td>
+                  <td className="text-sm">
+                    {!s0 ? (
+                      <span className="text-muted">oran yok</span>
+                    ) : s0.broken ? (
+                      <span className="text-bad">
+                        bozuk · {s0.cells.filter((c) => c.leftover > 0).map((c) => `${c.size} +${c.leftover}`).join(', ')}
+                      </span>
+                    ) : (
+                      <span className="text-ok">tam</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <div className="flex items-center gap-2 p-3">
+          <span className="text-xs text-muted">Durum kaydedilmiş orana göre hesaplanır. Kırmızı stok, tam asortiye girmeyen artan adettir.</span>
+          <span className="flex-1" />
+          {err && <span className="text-sm text-bad">{err}</span>}
+          <button className="btn btn-primary" disabled={!dirty} onClick={save}>
+            {dirty ? 'Asortiyi kaydet' : 'Kaydedildi'}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

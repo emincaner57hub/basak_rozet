@@ -16,6 +16,7 @@ import { PrintDispatch, PrintInvoice, PrintOrders } from './pages/Print';
 import { EInvoicesPage, SuppliersCariPage, SupplierCariPage } from './pages/Cari';
 import PortalApp from './pages/Portal';
 import { ModelPage, ModelsPage } from './pages/Models';
+import { ConsignPage } from './pages/Consign';
 
 const NAV: { to: string; label: string; icon: string; group?: string }[] = [
   { to: '/', label: 'Panel', icon: '◧' },
@@ -28,6 +29,7 @@ const NAV: { to: string; label: string; icon: string; group?: string }[] = [
   { to: '/musteriler', label: 'Müşteri ve Adaylar', icon: '☕', group: 'Kayıtlar' },
   { to: '/urunler', label: 'Ürünler ve stok', icon: '✪', group: 'Kayıtlar' },
   { to: '/modeller', label: 'Modeller ve maliyet', icon: '✂', group: 'Kayıtlar' },
+  { to: '/konsinye', label: 'Konsinye ve yurt dışı', icon: '⇆', group: 'Kayıtlar' },
   { to: '/alimlar', label: 'Alımlar', icon: '✈', group: 'Kayıtlar' },
   { to: '/raporlar', label: 'Raporlar', icon: '▤', group: 'Analiz' },
   { to: '/ayarlar', label: 'Ayarlar', icon: '⚙', group: 'Analiz' },
@@ -60,6 +62,7 @@ function Routes() {
   else if (m('/urunler')) page = <ProductsPage />;
   else if ((r = m('/urunler/:id'))) page = <ProductPage id={Number(r.id)} />;
   else if (m('/modeller')) page = <ModelsPage />;
+  else if (m('/konsinye')) page = <ConsignPage />;
   else if ((r = m('/modeller/:model'))) page = <ModelPage model={decodeURIComponent(r.model)} />;
   else if (m('/alimlar')) page = <LotsPage />;
   else if (m('/alimlar/yeni')) page = <LotPage id={null} />;

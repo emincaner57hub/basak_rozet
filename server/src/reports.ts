@@ -109,7 +109,7 @@ export function registerReports(app: FastifyInstance, { db, now }: { db: Db; now
   app.get('/api/reports/stock', async () =>
     db.query(
       `SELECT p.id, p.code, p.name, p.kind, p.category, p.min_qty "minQty", p.avg_cost "avgCost",
-              COALESCE((SELECT SUM(qty) FROM stock_moves WHERE product_id = p.id),0) "onHand",
+              COALESCE((SELECT SUM(qty) FROM stock_moves WHERE product_id = p.id AND location = 'main'),0) "onHand",
               COALESCE((SELECT SUM(l.qty) FROM lot_lines l JOIN lots t ON t.id = l.lot_id WHERE l.product_id = p.id AND t.status = 'ordered'),0) "onOrder",
               COALESCE((SELECT SUM(-m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.kind = 'dispatch' AND m.date >= CURRENT_DATE - 90),0) "sold90"
        FROM products p WHERE p.active ORDER BY p.kind DESC, p.code`,

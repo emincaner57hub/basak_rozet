@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { api, type Dashboard as Dash, type DashStock } from '../api';
-import { Link, useNav } from '../router';
+import { api, type Dashboard as Dash, type DashStock, type TextileDash } from '../api';
+import { Link, queryParam, useNav } from '../router';
 import { ErrorLine, Field, Modal, MoneyInput, useLoad, useToast } from '../ui';
 import { fmtNum, formatTL, today, trDate } from '../money';
 
@@ -138,7 +138,7 @@ function Kpi({ icon, label, value, children, onClick }: { icon: keyof typeof P; 
 }
 
 // ---------- Aylık satış trendi: tek ölçü (tutar ya da adet), ay üzerine gelince ikisi birden ----------
-function Trend({ rows }: { rows: Dash['trend'] }) {
+function Trend({ rows, className = 'lg:col-span-5', title = 'Aylık Satış Trendi' }: { rows: Dash['trend']; className?: string; title?: string }) {
   const [measure, setMeasure] = useState<'revenue' | 'qty'>('revenue');
   const [hover, setHover] = useState<number | null>(null);
   const W = 560;
@@ -156,7 +156,7 @@ function Trend({ rows }: { rows: Dash['trend'] }) {
   const y = (v: number) => pad.t + ih - (v / top) * ih;
   const fmtTick = (v: number) => (measure === 'revenue' ? (v >= 1000 ? `${fmtNum(v / 1000)}B` : fmtNum(v)) : fmtNum(v));
   return (
-    <Card className="lg:col-span-5">
+    <Card className={className}>
       <CardTitle
         icon="bars"
         extra={
@@ -174,10 +174,10 @@ function Trend({ rows }: { rows: Dash['trend'] }) {
           </div>
         }
       >
-        Aylık Satış Trendi
+        {title}
       </CardTitle>
       <div className="relative">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={`Son 6 ay satış ${measure === 'revenue' ? 'tutarı' : 'adedi'}`}>
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={`Son ${rows.length} ay satış ${measure === 'revenue' ? 'tutarı' : 'adedi'}`}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--color-line)" strokeWidth={1} />
@@ -386,7 +386,174 @@ function Thumb({ image, name }: { image: string | null; name: string }) {
 }
 
 // ---------- Sayfa ----------
+/** Ana sayfa: Rozet ve Tekstil panelleri (sekme) */
 export default function Dashboard() {
+  const { path, go } = useNav();
+  const tab = queryParam(path, 'panel') === 'tekstil' ? 'tekstil' : 'rozet';
+  const tabs = (
+    <div className="mb-4 flex gap-1 border-b border-line" role="tablist">
+      {(
+        [
+          ['rozet', 'Rozet'],
+          ['tekstil', 'Tekstil'],
+        ] as const
+      ).map(([k, l]) => (
+        <button
+          key={k}
+          role="tab"
+          aria-selected={tab === k}
+          onClick={() => go(k === 'rozet' ? '/' : '/?panel=tekstil')}
+          className={`-mb-px border-b-2 px-4 py-2 text-sm font-semibold ${tab === k ? 'border-brand text-brand' : 'border-transparent text-muted hover:text-ink'}`}
+        >
+          {l}
+        </button>
+      ))}
+    </div>
+  );
+  return tab === 'tekstil' ? <TextilePanel tabs={tabs} /> : <RozetPanel tabs={tabs} />;
+}
+
+/** Tekstil paneli: satışlar, yerlere göre stok ve değeri, konsinye mağazalar, bozulan asortiler */
+function TextilePanel({ tabs }: { tabs: ReactNode }) {
+  const { data: t, error } = useLoad(() => api.textileDashboard(), []);
+  const { go } = useNav();
+  const cur = t?.monthly[t.monthly.length - 1];
+  const prev = t?.monthly[t.monthly.length - 2];
+  const all = t ? t.totals.main.cost + t.totals.consign.cost + t.totals.abroad.cost : 0;
+  const locCell = (a: TextileDash['totals']['main']) =>
+    a.qty ? (
+      <>
+        <div className="tabular">{fmtNum(a.qty)} adet</div>
+        <div className="tabular text-xs text-muted">{tl0(a.cost)}</div>
+      </>
+    ) : (
+      <span className="text-muted">—</span>
+    );
+  return (
+    <div className="mx-auto max-w-[1400px] px-4 py-4 md:px-6 md:py-5">
+      <div className="mb-2 flex flex-wrap items-center gap-3">
+        <h1 className="flex-1 text-2xl font-semibold">Genel Bakış</h1>
+        <button className="btn" onClick={() => go('/konsinye')}>
+          Konsinye ve yurt dışı
+        </button>
+        <button className="btn btn-primary" onClick={() => go('/modeller')}>
+          Modeller
+        </button>
+      </div>
+      {tabs}
+      <ErrorLine error={error} />
+      {t && cur && (
+        <>
+          <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Kpi icon="coins" label={`${MONTHS[Number(cur.month.slice(5)) - 1]} satışı (KDV hariç)`} value={formatTL(cur.revenue)}>
+              <Change value={prev && prev.revenue ? (cur.revenue - prev.revenue) / prev.revenue : null} sub="(geçen aya göre)" />
+              <div className="text-sm text-muted">
+                {fmtNum(cur.qty)} adet{cur.consignRevenue ? ` · konsinye ${tl0(cur.consignRevenue)}` : ''}
+              </div>
+            </Kpi>
+            <Kpi icon="box" label="Depodaki mal (maliyet)" value={tl0(t.totals.main.cost)} onClick={() => go('/modeller')}>
+              <span className="text-sm text-muted">{fmtNum(t.totals.main.qty)} adet</span>
+            </Kpi>
+            <Kpi icon="store" label="Konsinyedeki mal (maliyet)" value={tl0(t.totals.consign.cost)} onClick={() => go('/konsinye')}>
+              <span className="text-sm text-muted">
+                {fmtNum(t.totals.consign.qty)} adet · {t.stores.length} mağaza · liste {tl0(t.totals.consign.list)}
+              </span>
+            </Kpi>
+            <Kpi icon="pin" label="Yurt dışı depodaki mal (maliyet)" value={tl0(t.totals.abroad.cost)} onClick={() => go('/konsinye')}>
+              <span className="text-sm text-muted">{fmtNum(t.totals.abroad.qty)} adet</span>
+            </Kpi>
+          </div>
+
+          <div className="mb-4 grid gap-3 lg:grid-cols-12">
+            <Trend rows={t.monthly} className="lg:col-span-7" title="Aylık Satışlar (son 12 ay)" />
+            <Card className="lg:col-span-5">
+              <CardTitle icon="bell" extra={<span className="text-xs text-muted">{t.assortOk} asorti tam</span>}>
+                Bozulan asortiler
+              </CardTitle>
+              {!t.assortBroken.length ? (
+                <p className="text-sm text-muted">{t.assortOk ? 'Tüm asortiler tam.' : 'Henüz asorti tanımlı değil. Model sayfasında "Asorti matrisi"nden oranları girin.'}</p>
+              ) : (
+                <ul className="divide-y divide-line">
+                  {t.assortBroken.map((a) => (
+                    <li key={`${a.model}|${a.row}`} className="flex cursor-pointer items-start gap-3 py-2 hover:bg-paper" onClick={() => go(`/modeller/${encodeURIComponent(a.model)}`)}>
+                      <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-bad" />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium">
+                          {a.model} · {a.row}
+                        </div>
+                        <div className="text-sm text-muted">
+                          {fmtNum(a.packs)} tam asorti ({a.ratio}) · artan:{' '}
+                          <span className="text-bad">{a.cells.filter((c) => c.leftover > 0).map((c) => `${c.size} ${c.leftover}`).join(', ')}</span>
+                        </div>
+                      </div>
+                      <span className="tabular text-sm font-semibold text-bad">+{fmtNum(a.leftover)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+
+          <div className="mb-4 grid gap-3 lg:grid-cols-12">
+            <Card className="lg:col-span-8">
+              <CardTitle icon="box" extra={<span className="text-xs text-muted">toplam {tl0(all)} (maliyet)</span>}>
+                Stok durumu
+              </CardTitle>
+              <div className="overflow-x-auto">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>Model</th>
+                      <th className="text-right">Depo</th>
+                      <th className="text-right">Konsinye</th>
+                      <th className="text-right">Yurt dışı</th>
+                      <th className="text-right">Toplam</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {t.models.map((m) => (
+                      <tr key={m.model} className="clickable" onClick={() => go(`/modeller/${encodeURIComponent(m.model)}`)}>
+                        <td className="font-medium">{m.model}</td>
+                        <td className="text-right">{locCell(m.main)}</td>
+                        <td className="text-right">{locCell(m.consign)}</td>
+                        <td className="text-right">{locCell(m.abroad)}</td>
+                        <td className="text-right font-semibold">
+                          {locCell({ qty: m.main.qty + m.consign.qty + m.abroad.qty, cost: m.main.cost + m.consign.cost + m.abroad.cost, list: 0 })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!t.models.length && <p className="p-3 text-sm text-muted">Tekstil stoğu yok.</p>}
+              </div>
+              <p className="mt-2 text-xs text-muted">Değerler maliyetle: gerçek (stok ortalaması) maliyet; yoksa maliyet kartının Türkiye maliyeti.</p>
+            </Card>
+            <Card className="lg:col-span-4">
+              <CardTitle icon="store">Konsinye mağazalar</CardTitle>
+              {!t.stores.length ? (
+                <p className="text-sm text-muted">Konsinyede mal yok.</p>
+              ) : (
+                <ul className="divide-y divide-line">
+                  {t.stores.map((s) => (
+                    <li key={s.id} className="flex items-center gap-2 py-2">
+                      <Link to={`/musteriler/${s.id}`} className="min-w-0 flex-1 truncate font-medium">
+                        {s.name}
+                      </Link>
+                      <span className="tabular text-sm text-muted">{fmtNum(s.qty)} adet</span>
+                      <span className="tabular w-24 text-right text-sm font-semibold">{tl0(s.cost)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function RozetPanel({ tabs }: { tabs: ReactNode }) {
   const [range, setRange] = useState<[string, string]>(() => preset('month'));
   const [picker, setPicker] = useState(false);
   const [modal, setModal] = useState<ActionKey | null>(null);
@@ -409,6 +576,7 @@ export default function Dashboard() {
           + Sipariş
         </button>
       </div>
+      {tabs}
       {!!inc.data?.count && (
         <button className="mb-4 flex w-full items-center gap-3 rounded-xl border border-warn bg-warn-soft px-4 py-3 text-left" onClick={() => go('/siparisler?durum=gelen')}>
           <span className="text-2xl">📥</span>

@@ -76,7 +76,7 @@ export async function orderDetail(q: Queryable, id: number) {
   if (!o) throw fail(404, 'Sipariş bulunamadı');
   const lines = await q.query<Row & { qty: number; shipped: number; unitPrice: number }>(
     `SELECT ol.id, ol.product_id "productId", p.code, p.name, p.kind, p.vat_rate "vatRate", ol.qty, ol.unit_price "unitPrice", ${SHIPPED('ol')} shipped,
-            COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0) "onHand"
+            COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.location = 'main'), 0) "onHand"
      FROM order_lines ol JOIN products p ON p.id = ol.product_id WHERE ol.order_id = $1 ORDER BY ol.sort, ol.id`,
     [id],
   );

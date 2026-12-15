@@ -531,6 +531,34 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE stock_moves ADD COLUMN created_by INTEGER REFERENCES users(id);
   `,
+  // 16 — Stok yerleri: ana depo / konsinye (mağazada, hâlâ bizim) / yurt dışı depo. Transferler yer değiştirir, maliyeti değiştirmez.
+  //      Konsinye satış: mağaza bildirir → konsinye stoktan irsaliye (dispatches.consign) → fatura.
+  //      Asorti: model × satır (cinsiyet / renk) × beden oranı, ör. 1S-2M-2L-1XL.
+  `
+  CREATE TABLE stock_transfers (
+    id          SERIAL PRIMARY KEY,
+    date        DATE NOT NULL,
+    type        TEXT NOT NULL CHECK (type IN ('consign_out','consign_return','abroad_out','abroad_return')),
+    customer_id INTEGER REFERENCES customers(id),
+    note        TEXT,
+    created_by  INTEGER REFERENCES users(id),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  ALTER TABLE stock_moves ADD COLUMN location TEXT NOT NULL DEFAULT 'main' CHECK (location IN ('main','consign','abroad'));
+  ALTER TABLE stock_moves ADD COLUMN customer_id INTEGER REFERENCES customers(id);
+  ALTER TABLE stock_moves ADD COLUMN transfer_id INTEGER REFERENCES stock_transfers(id) ON DELETE CASCADE;
+  ALTER TABLE stock_moves DROP CONSTRAINT stock_moves_kind_check;
+  ALTER TABLE stock_moves ADD CONSTRAINT stock_moves_kind_check CHECK (kind IN ('lot','dispatch','adjust','transfer'));
+  CREATE INDEX stock_moves_location ON stock_moves(location, customer_id);
+  ALTER TABLE dispatches ADD COLUMN consign BOOLEAN NOT NULL DEFAULT FALSE;
+  CREATE TABLE model_assort (
+    model   TEXT NOT NULL,
+    row_key TEXT NOT NULL,
+    size    TEXT NOT NULL,
+    ratio   INTEGER NOT NULL CHECK (ratio >= 0 AND ratio <= 1000),
+    PRIMARY KEY (model, row_key, size)
+  );
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {

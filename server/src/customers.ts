@@ -77,7 +77,7 @@ export async function catalogFor(q: Queryable, customerId: number) {
             COALESCE((SELECT pr.price FROM prices pr WHERE pr.product_id = p.id AND pr.customer_id = ANY($1::int[])
                       ORDER BY array_position($1::int[], pr.customer_id) LIMIT 1), p.list_price) "basePrice",
             EXISTS (SELECT 1 FROM prices pr WHERE pr.product_id = p.id AND pr.customer_id = ANY($1::int[])) special,
-            COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0) "onHand"
+            COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.location = 'main'), 0) "onHand"
      FROM products p
      WHERE p.active AND (p.chain_id IS NULL OR p.chain_id = $2)
      ORDER BY p.kind DESC, p.category NULLS LAST, p.code`,

@@ -4,7 +4,7 @@ import type { Db } from './db.js';
 import { recalc } from './costing.js';
 import { daySchema, fail, idParam, optText, type Row } from './lib.js';
 
-const ON_HAND = `COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0)`;
+const ON_HAND = `COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.location = 'main'), 0)`;
 /** Yolda: sipariş verilmiş, henüz teslim alınmamış partiler */
 const ON_ORDER = `COALESCE((SELECT SUM(l.qty) FROM lot_lines l JOIN lots t ON t.id = l.lot_id WHERE l.product_id = p.id AND t.status = 'ordered'), 0)`;
 /** Bekleyen sipariş: açık siparişlerin sevk edilmemiş kısmı */
@@ -139,18 +139,18 @@ export function registerProducts(app: FastifyInstance, { db, currentUser }: { db
   app.get('/api/products/:id/moves', async (req) => {
     const id = idParam(req.params);
     const rows = await db.query<Row & { qty: number }>(
-      `SELECT m.id, m.date, m.qty, m.kind, m.unit_cost "unitCost", m.note, m.created_at "createdAt", u.name "userName",
+      `SELECT m.id, m.date, m.qty, m.kind, m.unit_cost "unitCost", m.note, m.created_at "createdAt", u.name "userName", m.location, lc.name "locationCustomer",
               t.no "lotNo", t.id "lotId", s.name "supplierName",
               d.no "dispatchNo", d.id "dispatchId", c.name "customerName", dl.is_promo "isPromo"
        FROM stock_moves m
        LEFT JOIN lot_lines ll ON ll.id = m.lot_line_id LEFT JOIN lots t ON t.id = ll.lot_id LEFT JOIN suppliers s ON s.id = t.supplier_id
        LEFT JOIN dispatch_lines dl ON dl.id = m.dispatch_line_id LEFT JOIN dispatches d ON d.id = dl.dispatch_id LEFT JOIN customers c ON c.id = d.customer_id
-       LEFT JOIN users u ON u.id = m.created_by
+       LEFT JOIN users u ON u.id = m.created_by LEFT JOIN customers lc ON lc.id = m.customer_id
        WHERE m.product_id = $1 ORDER BY m.date, m.id`,
       [id],
     );
     let bal = 0;
-    return rows.map((r) => ({ ...r, balance: (bal += r.qty) })).reverse();
+    return rows.map((r) => ({ ...r, balance: (bal += r.location === 'main' ? r.qty : 0) })).reverse(); // bakiye: ana depo
   });
 
   /** Sayım / elle düzeltme: sayılan miktar girilir, fark hareket olarak yazılır. Girişte maliyet verilebilir. */

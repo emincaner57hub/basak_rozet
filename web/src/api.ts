@@ -165,7 +165,12 @@ export interface ModelVariant {
   retailCurrency: string | null;
   avgCost: number | null;
   active: boolean;
+  /** Ana depo */
   onHand: number;
+  /** Mağazalarda konsinye (hâlâ bizim) */
+  consignQty: number;
+  /** Yurt dışı depo */
+  abroadQty: number;
   domesticMargin: number | null;
   exportTry: number | null;
   exportMargin: number | null;
@@ -174,6 +179,9 @@ export interface ModelRecipe {
   model: string;
   /** Kart kaç adet için girildi (1 = kalemler adet başı) */
   batchQty: number;
+  /** Asorti oranları: satır (ör. "Erkek / Mavi") × beden */
+  assort: { rowKey: string; size: string; ratio: number }[];
+  assortStatus: AssortRow[];
   items: CostItem[];
   fx: Record<string, { rate: number; date: string } | null>;
   missingFx: string[];
@@ -358,6 +366,8 @@ export interface DispatchDetail {
   no: string;
   date: string;
   cancelled: boolean;
+  /** Konsinye satış (mağazadaki konsinye stoktan) */
+  consign?: boolean;
   carrier: string | null;
   trackingNo: string | null;
   note: string | null;
@@ -392,6 +402,8 @@ export interface DispatchInput {
   trackingNo: string | null;
   note: string | null;
   lines: { productId: number; qty: number; orderLineId?: number | null; unitPrice?: number | null }[];
+  /** Konsinye satış: mağazadaki konsinye stoktan düşer */
+  consign?: boolean;
 }
 
 export type InvoiceStatus = 'open' | 'partial' | 'paid' | 'cancelled';
@@ -643,6 +655,58 @@ export interface StockMove {
   createdAt: string;
   userName: string | null;
 }
+export interface AssortRow {
+  model: string;
+  row: string;
+  /** Tam asorti sayısı (ana depo) */
+  packs: number;
+  /** ör. "1S-2M-2L-1XL" */
+  ratio: string;
+  cells: { size: string; ratio: number; stock: number; leftover: number }[];
+  leftover: number;
+  broken: boolean;
+}
+export type TransferType = 'consign_out' | 'consign_return' | 'abroad_out' | 'abroad_return';
+export const TRANSFER_LABEL: Record<TransferType, string> = {
+  consign_out: 'Konsinyeye verildi',
+  consign_return: 'Konsinyeden iade',
+  abroad_out: 'Yurt dışı depoya gönderildi',
+  abroad_return: 'Yurt dışı depodan geri',
+};
+export interface LocationRow {
+  location: 'consign' | 'abroad';
+  customerId: number | null;
+  customerName: string | null;
+  productId: number;
+  code: string;
+  name: string;
+  model: string | null;
+  variant: string | null;
+  listPrice: number | null;
+  avgCost: number | null;
+  qty: number;
+}
+export interface TransferRow {
+  id: number;
+  date: string;
+  type: TransferType;
+  customerId: number | null;
+  customerName: string | null;
+  note: string | null;
+  createdAt: string;
+  userName: string | null;
+  qty: number;
+}
+type LocAgg = { qty: number; cost: number; list: number };
+export interface TextileDash {
+  today: string;
+  totals: { main: LocAgg; consign: LocAgg; abroad: LocAgg };
+  models: { model: string; main: LocAgg; consign: LocAgg; abroad: LocAgg }[];
+  stores: ({ id: number; name: string } & LocAgg)[];
+  monthly: { month: string; revenue: number; qty: number; consignRevenue: number; net: number }[];
+  assortBroken: AssortRow[];
+  assortOk: number;
+}
 export interface StockLogRow {
   id: number;
   date: string;
@@ -760,6 +824,13 @@ export const api = {
     req<ModelRecipe>('PUT', '/api/models/prices', { model, items }),
   saveModelStock: (model: string, date: string, items: { id: number; counted: number }[], note?: string | null) =>
     req<{ changed: { code: string; from: number; to: number }[]; recipe: ModelRecipe }>('PUT', '/api/models/stock', { model, date, items, note }),
+  saveAssort: (model: string, items: { rowKey: string; size: string; ratio: number }[]) => req<ModelRecipe>('PUT', '/api/models/assort', { model, items }),
+  locations: () => req<LocationRow[]>('GET', '/api/locations'),
+  transfers: () => req<TransferRow[]>('GET', '/api/transfers'),
+  createTransfer: (b: { type: TransferType; date: string; customerId?: number | null; note?: string | null; lines: { productId: number; qty: number }[] }) =>
+    req<{ id: number }>('POST', '/api/transfers', b),
+  deleteTransfer: (id: number) => req('DELETE', `/api/transfers/${id}`),
+  textileDashboard: () => req<TextileDash>('GET', '/api/dashboard/textile'),
   modelStockLog: (model: string) => req<StockLogRow[]>('GET', `/api/models/stock-log${qs({ model })}`),
   renameModel: (from: string, to: string) => req('POST', '/api/models/rename', { from, to }),
   createVariants: (b: {

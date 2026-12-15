@@ -18,6 +18,8 @@ const dispatchSchema = z.object({
   carrier: optText(80),
   trackingNo: optText(80),
   note: optText(1000),
+  /** Konsinye satış: mal bu müşterideki konsinye stoktan düşer (mağaza sattığını bildirdi) */
+  consign: z.boolean().default(false),
   lines: z
     .array(
       z.object({
@@ -33,7 +35,7 @@ const dispatchSchema = z.object({
 
 export async function dispatchDetail(q: Queryable, id: number) {
   const [d] = await q.query<Row>(
-    `SELECT d.id, d.no, d.date, d.cancelled, d.carrier, d.tracking_no "trackingNo", d.note, d.created_at "createdAt",
+    `SELECT d.id, d.no, d.date, d.cancelled, d.consign, d.carrier, d.tracking_no "trackingNo", d.note, d.created_at "createdAt",
             d.order_id "orderId", o.no "orderNo", o.customer_ref "customerRef", d.invoice_id "invoiceId", i.no "invoiceNo",
             d.customer_id "customerId", c.name "customerName", c.legal_name "customerLegalName", c.address "customerAddress", c.city "customerCity",
             c.phone "customerPhone", c.contact_name "customerContact", ch.name "chainName",
@@ -53,6 +55,15 @@ export async function dispatchDetail(q: Queryable, id: number) {
   return { ...d, lines, total: lines.reduce((s, l) => s + l.qty * l.unitPrice, 0) };
 }
 
+/** Bir yerdeki stok (konsinyede müşteriye göre) */
+export async function stockAt(q: Queryable, productId: number, location: 'main' | 'consign' | 'abroad', customerId: number | null = null) {
+  const [r] = await q.query<{ n: number }>(
+    `SELECT COALESCE(SUM(qty),0)::int n FROM stock_moves WHERE product_id = $1 AND location = $2 AND ($2 <> 'consign' OR customer_id = $3)`,
+    [productId, location, customerId],
+  );
+  return Number(r?.n ?? 0);
+}
+
 export function registerDispatches(app: FastifyInstance, { db }: { db: Db }) {
   app.get('/api/dispatches', async (req) => {
     const q = z
@@ -65,7 +76,7 @@ export function registerDispatches(app: FastifyInstance, { db }: { db: Db }) {
       })
       .parse(req.query);
     return db.query(
-      `SELECT d.id, d.no, d.date, d.cancelled, d.order_id "orderId", o.no "orderNo", d.invoice_id "invoiceId", i.no "invoiceNo",
+      `SELECT d.id, d.no, d.date, d.cancelled, d.consign, d.order_id "orderId", o.no "orderNo", d.invoice_id "invoiceId", i.no "invoiceNo",
               c.name "customerName", ch.name "chainName", b.id "billToId", b.name "billToName", d.carrier, d.tracking_no "trackingNo",
               (SELECT COALESCE(SUM(qty),0) FROM dispatch_lines WHERE dispatch_id = d.id AND NOT is_promo) qty,
               (SELECT COALESCE(SUM(qty),0) FROM dispatch_lines WHERE dispatch_id = d.id AND is_promo) "promoQty",
@@ -108,9 +119,18 @@ export function registerDispatches(app: FastifyInstance, { db }: { db: Db }) {
       const date = b.date;
       const no = await nextNo(q, 'dispatches', 'IRS', date);
       const [{ id }] = await q.query<{ id: number }>(
-        `INSERT INTO dispatches(no, date, customer_id, bill_to_id, order_id, carrier, tracking_no, note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-        [no, date, b.customerId, billTo.id, b.orderId ?? null, b.carrier, b.trackingNo, b.note],
+        `INSERT INTO dispatches(no, date, customer_id, bill_to_id, order_id, carrier, tracking_no, note, consign) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+        [no, date, b.customerId, billTo.id, b.orderId ?? null, b.carrier, b.trackingNo, b.note, b.consign],
       );
+      if (b.consign) {
+        // konsinye stok yeterli mi (aynı ürün birden çok satırda olabilir)
+        const need = new Map<number, number>();
+        for (const l of b.lines) need.set(l.productId, (need.get(l.productId) ?? 0) + l.qty);
+        for (const [pid, qty] of need) {
+          const have = await stockAt(q, pid, 'consign', b.customerId);
+          if (qty > have) throw fail(400, `${catalog.get(pid)?.code ?? '#' + pid}: mağazada konsinye ${have} adet var, ${qty} satılamaz`);
+        }
+      }
       const touched: number[] = [];
       for (const l of b.lines) {
         const p = catalog.get(l.productId);
@@ -129,7 +149,9 @@ export function registerDispatches(app: FastifyInstance, { db }: { db: Db }) {
           'INSERT INTO dispatch_lines(dispatch_id, product_id, order_line_id, qty, unit_price, is_promo) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
           [id, l.productId, l.orderLineId ?? null, l.qty, price, promo],
         );
-        await q.query(`INSERT INTO stock_moves(product_id, date, qty, kind, dispatch_line_id) VALUES ($1,$2,$3,'dispatch',$4)`, [l.productId, date, -l.qty, lineId]);
+        await q.query(`INSERT INTO stock_moves(product_id, date, qty, kind, dispatch_line_id, location, customer_id) VALUES ($1,$2,$3,'dispatch',$4,$5,$6)`, [
+          l.productId, date, -l.qty, lineId, b.consign ? 'consign' : 'main', b.consign ? b.customerId : null,
+        ]);
         touched.push(l.productId);
       }
       await recalc(q, touched);

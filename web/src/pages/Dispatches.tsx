@@ -275,6 +275,7 @@ export function DispatchPage({ id }: { id: number }) {
       title={
         <span className="flex items-center gap-2">
           {d.no} {d.cancelled ? <Badge>İptal</Badge> : d.invoiceNo ? <Badge tone="ok">Fatura {d.invoiceNo}</Badge> : <Badge tone="warn">Faturalanmadı</Badge>}
+          {d.consign && <Badge tone="brand">Konsinye satış</Badge>}
         </span>
       }
       subtitle={

@@ -10,6 +10,7 @@ import { registerProducts } from './products.js';
 import { registerLots } from './lots.js';
 import { registerOrders } from './orders.js';
 import { registerDispatches } from './dispatches.js';
+import { registerConsign } from './consign.js';
 import { registerInvoices } from './invoices.js';
 import { registerDashboard } from './dashboard.js';
 import { registerReports } from './reports.js';
@@ -58,6 +59,7 @@ export function buildApp({ db, now = () => new Date(), webDist, sessionSecret, s
     registerLots(app, { db });
     registerOrders(app, { db, currentUser, now });
     registerDispatches(app, { db });
+    registerConsign(app, { db, currentUser });
     registerInvoices(app, { db, now });
     registerReports(app, { db, now });
     registerDashboard(app, { db, now });

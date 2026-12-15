@@ -5,6 +5,7 @@ import { todayTr } from './db.js';
 import { rateOn } from './fx.js';
 import { daySchema, fail, optText, type Row } from './lib.js';
 import { recalc } from './costing.js';
+import { stockByLocation } from './consign.js';
 
 /**
  * Modeller (ürün aileleri) ve maliyet kartı (12.12.2026: fason golf t-shirt).
@@ -52,6 +53,53 @@ async function fxToday(q: Queryable, codes: string[], date = todayTr()) {
   return out;
 }
 
+/** Varyant adından asorti hücresi: "Erkek / Beyaz / M" → satır "Erkek / Beyaz", beden "M" */
+export function cellOf(variant: string | null, name: string) {
+  const parts = (variant ?? name).split(' / ').map((x) => x.trim());
+  return parts.length > 1 ? { row: parts.slice(0, -1).join(' / '), size: parts[parts.length - 1]! } : { row: parts[0]!, size: '' };
+}
+
+/**
+ * Asorti durumu (ana depo stoğuyla): her satırda tam asorti sayısı = min(stok ÷ oran) ve oranı bozan artanlar.
+ * Örn. oran 1-2-2-1, stok 9-16-19-7 → 7 tam asorti; artan S 2, M 2, L 5 → bozuk.
+ */
+export async function assortStatus(q: Queryable, model?: string) {
+  const ratios = await q.query<{ model: string; row_key: string; size: string; ratio: number }>(
+    'SELECT model, row_key, size, ratio FROM model_assort WHERE ($1::text IS NULL OR model = $1) AND ratio > 0',
+    [model ?? null],
+  );
+  if (!ratios.length) return [];
+  const prods = await q.query<{ id: number; model: string; variant: string | null; name: string; on_hand: number }>(
+    `SELECT p.id, p.model, p.variant, p.name, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.location = 'main'), 0)::int on_hand
+     FROM products p WHERE p.active AND p.model = ANY($1::text[])`,
+    [[...new Set(ratios.map((r) => r.model))]],
+  );
+  type Cell = { size: string; ratio: number; stock: number; leftover: number };
+  const rows = new Map<string, { model: string; row: string; cells: Map<string, Cell> }>();
+  const keyOf = (m: string, r: string) => `${m}\u0000${r}`;
+  for (const r of ratios) {
+    const k = keyOf(r.model, r.row_key);
+    if (!rows.has(k)) rows.set(k, { model: r.model, row: r.row_key, cells: new Map() });
+    rows.get(k)!.cells.set(r.size, { size: r.size, ratio: Number(r.ratio), stock: 0, leftover: 0 });
+  }
+  for (const p of prods) {
+    const c = cellOf(p.variant, p.name);
+    const row = rows.get(keyOf(p.model, c.row));
+    if (!row) continue; // bu satır için asorti tanımlı değil
+    const cell = row.cells.get(c.size) ?? { size: c.size, ratio: 0, stock: 0, leftover: 0 };
+    cell.stock += Number(p.on_hand);
+    row.cells.set(c.size, cell);
+  }
+  return [...rows.values()].map((r) => {
+    const cells = [...r.cells.values()];
+    const withRatio = cells.filter((c) => c.ratio > 0);
+    const packs = withRatio.length ? Math.max(0, Math.min(...withRatio.map((c) => Math.floor(Math.max(0, c.stock) / c.ratio)))) : 0;
+    for (const c of cells) c.leftover = c.stock - packs * c.ratio;
+    const leftover = cells.reduce((t, c) => t + Math.max(0, c.leftover), 0);
+    return { model: r.model, row: r.row, packs, ratio: withRatio.map((c) => `${c.ratio}${c.size}`).join('-'), cells, leftover, broken: leftover > 0 };
+  });
+}
+
 export async function recipe(q: Queryable, model: string) {
   const items = (
     await q.query<Row>(
@@ -62,12 +110,17 @@ export async function recipe(q: Queryable, model: string) {
   ).map((r) => ({ ...r, stage: r.stage as string, currency: r.currency as string, qty: Number(r.qty), unitPrice: Number(r.unitPrice) }));
   const variants = await q.query<Row>(
     `SELECT p.id, p.code, p.name, p.variant, p.list_price "listPrice", p.export_price "exportPrice", p.export_currency "exportCurrency",
-            p.gender, p.retail_price "retailPrice", p.retail_currency "retailCurrency", p.avg_cost "avgCost", p.active, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0) "onHand"
+            p.gender, p.retail_price "retailPrice", p.retail_currency "retailCurrency", p.avg_cost "avgCost", p.active, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.location = 'main'), 0) "onHand"
      FROM products p WHERE p.model = $1 ORDER BY p.id`,
     [model],
   );
   const [card] = await q.query<{ batch_qty: number }>('SELECT batch_qty FROM model_cards WHERE model = $1', [model]);
   const batchQty = Number(card?.batch_qty ?? 1);
+  const assort = (await q.query<{ rowKey: string; size: string; ratio: number }>('SELECT row_key "rowKey", size, ratio FROM model_assort WHERE model = $1', [model])).map((r) => ({
+    ...r,
+    ratio: Number(r.ratio),
+  }));
+  const loc = await stockByLocation(q, variants.map((v) => v.id as number));
   const fx = await fxToday(q, [...items.map((i) => i.currency as string), ...variants.map((v) => (v.exportCurrency as string) ?? 'TRY'), 'USD', 'EUR']);
   const missing = [...new Set(items.filter((i) => !fx[i.currency as string]).map((i) => i.currency as string))];
   // kalem başına adet başı TL (kuruş) ve aşama toplamları; kart bir partinin toplamıyla girildiyse parti adedine bölünür
@@ -83,6 +136,8 @@ export async function recipe(q: Queryable, model: string) {
   return {
     model,
     batchQty,
+    assort,
+    assortStatus: await assortStatus(q, model),
     items: lines,
     fx,
     missingFx: missing,
@@ -112,6 +167,8 @@ export async function recipe(q: Queryable, model: string) {
         retailCurrency: retailPrice == null ? null : ((v.retailCurrency as string) ?? 'TRY'),
         avgCost: actual,
         onHand: Number(v.onHand),
+        consignQty: loc.get(v.id as number)?.consign ?? 0,
+        abroadQty: loc.get(v.id as number)?.abroad ?? 0,
         // yurt içi kâr: liste fiyatı − (gerçekleşen yoksa kart) Türkiye maliyeti
         domesticMargin: listPrice != null && listPrice > 0 ? (listPrice - (actual ?? domestic)) / listPrice : null,
         exportTry,
@@ -126,7 +183,7 @@ export function registerModels(app: FastifyInstance, { db, currentUser }: { db: 
     const rows = await db.query<{ model: string; n: number; active: number; source: string | null; on_hand: number; cat: string | null; gender: string | null }>(
       `SELECT p.model, COUNT(*)::int n, COUNT(*) FILTER (WHERE p.active)::int active, MAX(p.source) source, MAX(p.category) cat,
               CASE WHEN COUNT(DISTINCT p.gender) = 1 THEN MAX(p.gender) END gender,
-              COALESCE(SUM((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id)), 0)::int on_hand
+              COALESCE(SUM((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.location = 'main')), 0)::int on_hand
        FROM products p WHERE p.model IS NOT NULL GROUP BY p.model
        UNION ALL
        SELECT DISTINCT i.model, 0, 0, NULL, NULL, NULL, 0 FROM cost_items i WHERE NOT EXISTS (SELECT 1 FROM products p WHERE p.model = i.model)
@@ -212,7 +269,7 @@ export function registerModels(app: FastifyInstance, { db, currentUser }: { db: 
       const rc = await recipe(q, b.model);
       for (const i of b.items) {
         const [p] = await q.query<{ code: string; avg_cost: number | null; on_hand: number }>(
-          `SELECT p.code, p.avg_cost, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0)::int on_hand
+          `SELECT p.code, p.avg_cost, COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id = p.id AND m.location = 'main'), 0)::int on_hand
            FROM products p WHERE p.id = $1 AND p.model = $2 FOR UPDATE`,
           [i.id, b.model],
         );
@@ -243,6 +300,22 @@ export function registerModels(app: FastifyInstance, { db, currentUser }: { db: 
     );
   });
 
+  /** Asorti oranlarını kaydet (satır × beden); 0 ya da boş = asortide yok */
+  app.put('/api/models/assort', async (req) => {
+    const b = z
+      .object({
+        model: z.string().trim().min(1).max(80),
+        items: z.array(z.object({ rowKey: z.string().trim().min(1).max(120), size: z.string().trim().max(20), ratio: z.number().int().min(0).max(1000) })).max(500),
+      })
+      .parse(req.body);
+    await db.tx(async (q) => {
+      await q.query('DELETE FROM model_assort WHERE model = $1', [b.model]);
+      for (const i of b.items.filter((x) => x.ratio > 0))
+        await q.query('INSERT INTO model_assort(model, row_key, size, ratio) VALUES ($1,$2,$3,$4) ON CONFLICT (model, row_key, size) DO UPDATE SET ratio = $4', [b.model, i.rowKey, i.size, i.ratio]);
+    });
+    return recipe(db, b.model);
+  });
+
   /** Model adını değiştir (varyantlar ve maliyet kartı birlikte) */
   app.post('/api/models/rename', async (req) => {
     const b = z.object({ from: z.string().trim().min(1), to: z.string().trim().min(1).max(80) }).parse(req.body);
@@ -251,6 +324,8 @@ export function registerModels(app: FastifyInstance, { db, currentUser }: { db: 
       await q.query('UPDATE cost_items SET model = $2 WHERE model = $1', [b.from, b.to]);
       await q.query('DELETE FROM model_cards WHERE model = $1', [b.to]);
       await q.query('UPDATE model_cards SET model = $2 WHERE model = $1', [b.from, b.to]);
+      await q.query('DELETE FROM model_assort WHERE model = $1', [b.to]);
+      await q.query('UPDATE model_assort SET model = $2 WHERE model = $1', [b.from, b.to]);
     });
     return { ok: true };
   });

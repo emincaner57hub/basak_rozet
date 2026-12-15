@@ -4,6 +4,7 @@ import type { Db } from './db.js';
 import { addDays, getSetting, setSetting, todayTr } from './db.js';
 import { invoiceStates } from './invoices.js';
 import { daySchema } from './lib.js';
+import { assortStatus, recipe } from './models.js';
 
 /**
  * Genel bakış (panel). Satış, adet ve katkı irsaliye (sevk) tarihine göre — raporlarla aynı tanım:
@@ -119,10 +120,10 @@ export function registerDashboard(app: FastifyInstance, { db, now }: { db: Db; n
     // ---- Stok: ürün başına mevcut stok ve son 90 günün satış hızıyla kaç gün yeter ----
     const stockRows = await db.query<{ id: number; code: string; name: string; image: string | null; onHand: number; sold90: number }>(
       `SELECT p.id, p.code, p.name, p.image,
-              COALESCE((SELECT SUM(qty) FROM stock_moves WHERE product_id = p.id),0) "onHand",
+              COALESCE((SELECT SUM(qty) FROM stock_moves WHERE product_id = p.id AND location = 'main'),0) "onHand",
               COALESCE((SELECT SUM(dl.qty) FROM dispatch_lines dl JOIN dispatches d ON d.id = dl.dispatch_id
                         WHERE dl.product_id = p.id AND NOT d.cancelled AND NOT dl.is_promo AND d.date BETWEEN $1 AND $2),0) sold90
-       FROM products p WHERE p.active AND p.kind = 'sale'`,
+       FROM products p WHERE p.active AND p.kind = 'sale' AND p.model IS NULL`, // tekstil (modelli ürünler) kendi panelinde
       [addDays(today, -89), today],
     );
     const stock = stockRows
@@ -226,6 +227,79 @@ export function registerDashboard(app: FastifyInstance, { db, now }: { db: Db; n
       topProducts,
       brands: other ? [...topBrands, other] : topBrands,
       stock: stock.slice(0, 5),
+    };
+  });
+
+  /**
+   * Tekstil paneli (modelli ürünler): yerlere göre stok ve değeri (maliyetle; gerçek maliyet yoksa maliyet kartı),
+   * aylık satış (konsinye satışlar dahil, irsaliye tarihine göre), bozulan asortiler.
+   */
+  app.get('/api/dashboard/textile', async () => {
+    const today = todayTr(now());
+    const prods = await db.query<{ id: number; code: string; model: string; variant: string | null; avg_cost: number | null; list_price: number | null; location: string | null; customer_id: number | null; customer: string | null; qty: number }>(
+      `SELECT p.id, p.code, p.model, p.variant, p.avg_cost, p.list_price, m.location, m.customer_id, c.name customer, COALESCE(SUM(m.qty), 0)::int qty
+       FROM products p LEFT JOIN stock_moves m ON m.product_id = p.id LEFT JOIN customers c ON c.id = m.customer_id
+       WHERE p.model IS NOT NULL AND p.kind = 'sale'
+       GROUP BY p.id, m.location, m.customer_id, c.name`,
+    );
+    const card = new Map<string, number>();
+    for (const m of new Set(prods.map((p) => p.model))) card.set(m, (await recipe(db, m)).totals.domestic);
+    const unitCost = (p: { avg_cost: number | null; model: string }) => (Number(p.avg_cost) > 0 ? Number(p.avg_cost) : (card.get(p.model) ?? 0));
+
+    type Agg = { qty: number; cost: number; list: number };
+    const z0 = (): Agg => ({ qty: 0, cost: 0, list: 0 });
+    const add = (a: Agg, p: (typeof prods)[number]) => {
+      a.qty += p.qty;
+      a.cost += p.qty * unitCost(p);
+      a.list += p.qty * Number(p.list_price ?? 0);
+    };
+    const totals = { main: z0(), consign: z0(), abroad: z0() };
+    const models = new Map<string, { model: string; main: Agg; consign: Agg; abroad: Agg }>();
+    const stores = new Map<number, { id: number; name: string } & Agg>();
+    for (const p of prods) {
+      if (!p.location || !p.qty) continue;
+      const loc = p.location as 'main' | 'consign' | 'abroad';
+      add(totals[loc], p);
+      if (!models.has(p.model)) models.set(p.model, { model: p.model, main: z0(), consign: z0(), abroad: z0() });
+      add(models.get(p.model)![loc], p);
+      if (loc === 'consign' && p.customer_id) {
+        if (!stores.has(p.customer_id)) stores.set(p.customer_id, { id: p.customer_id, name: p.customer ?? '', ...z0() });
+        add(stores.get(p.customer_id)!, p);
+      }
+    }
+    const round = (a: Agg) => ({ qty: a.qty, cost: Math.round(a.cost), list: Math.round(a.list) });
+
+    // aylık satış: son 12 ay, tekstil ürünleri, konsinye ayrı
+    const start = addMonths(`${today.slice(0, 7)}-01`, -11);
+    const monthRows = await db.query<{ month: string; consign: boolean; revenue: number; qty: number; cogs: number }>(
+      `SELECT to_char(d.date, 'YYYY-MM') "month", d.consign, SUM(dl.qty * dl.unit_price) revenue, SUM(dl.qty)::int qty, COALESCE(SUM(dl.qty * m.unit_cost), 0) cogs
+       FROM dispatch_lines dl JOIN dispatches d ON d.id = dl.dispatch_id AND NOT d.cancelled JOIN products p ON p.id = dl.product_id AND p.model IS NOT NULL
+       LEFT JOIN stock_moves m ON m.dispatch_line_id = dl.id
+       WHERE NOT dl.is_promo AND d.date BETWEEN $1 AND $2 GROUP BY 1, 2`,
+      [start, today],
+    );
+    const monthly = Array.from({ length: 12 }, (_, i) => {
+      const month = addMonths(start, i).slice(0, 7);
+      const rs = monthRows.filter((r) => r.month === month);
+      const sum = (f: (r: (typeof rs)[number]) => number) => rs.reduce((t, r) => t + Number(f(r)), 0);
+      return {
+        month,
+        revenue: sum((r) => r.revenue),
+        qty: sum((r) => r.qty),
+        consignRevenue: sum((r) => (r.consign ? r.revenue : 0)),
+        net: Math.round(sum((r) => r.revenue - r.cogs)),
+      };
+    });
+
+    const assort = await assortStatus(db);
+    return {
+      today,
+      totals: { main: round(totals.main), consign: round(totals.consign), abroad: round(totals.abroad) },
+      models: [...models.values()].map((m) => ({ model: m.model, main: round(m.main), consign: round(m.consign), abroad: round(m.abroad) })).sort((a, b) => a.model.localeCompare(b.model, 'tr')),
+      stores: [...stores.values()].filter((s) => s.qty).map((s) => ({ id: s.id, name: s.name, ...round(s) })).sort((a, b) => b.cost - a.cost),
+      monthly,
+      assortBroken: assort.filter((a) => a.broken),
+      assortOk: assort.filter((a) => !a.broken).length,
     };
   });
 
