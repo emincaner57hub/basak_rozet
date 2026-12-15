@@ -111,4 +111,14 @@ describe('fason ürün', () => {
     expect(v.avgCost).toBeNull();
     expect(v.domesticMargin).toBeCloseTo((1000 - rc.totals.domestic / 100) / 1000, 3);
   });
+  it('varyant fiyatları toplu kaydedilir; başka modelin ürünü reddedilir', async () => {
+    const rc = await req('GET', '/api/models/recipe?model=Polo');
+    const id = rc.variants[0].id;
+    const r = await req('PUT', '/api/models/prices', {
+      model: 'Polo', items: [{ id, listPrice: 150000, retailPrice: 79, retailCurrency: 'EUR', exportPrice: 27, exportCurrency: 'USD' }],
+    });
+    expect(r.variants[0]).toMatchObject({ listPrice: 150000, retailPrice: 79, retailCurrency: 'EUR', exportPrice: 27, exportCurrency: 'USD' });
+    const other = (await req<any[]>('GET', '/api/products')).find((p) => p.model && p.model !== 'Polo');
+    await expect(req('PUT', '/api/models/prices', { model: 'Polo', items: [{ id: other.id, listPrice: 1, retailPrice: null, retailCurrency: null, exportPrice: null, exportCurrency: null }] })).rejects.toThrow();
+  });
 });

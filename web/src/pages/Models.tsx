@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, COST_LABEL, GENDER_CODE, GENDER_LABEL, type Gender, RECIPE_TYPES, SOURCE_LABEL, STAGE_LABEL, type CostItem, type CostStage, type CostType, type ModelRecipe } from '../api';
-import { decText, fmtNum, fmtPct, formatTL, formatUnit, parseDec } from '../money';
+import { decText, fmtNum, fmtPct, formatTL, formatUnit, moneyText, parseDec, parseMoney } from '../money';
 import { Link, useNav } from '../router';
 import { Badge, Empty, ErrorLine, Field, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
 
@@ -87,6 +87,7 @@ export function ModelPage({ model }: { model: string }) {
   const [addVar, setAddVar] = useState(false);
   const [rename, setRename] = useState(false);
   const [batchText, setBatchText] = useState('1');
+  const [editPrices, setEditPrices] = useState(false);
   const load = async () => {
     const r = await api.modelRecipe(model);
     setRc(r);
@@ -306,8 +307,28 @@ export function ModelPage({ model }: { model: string }) {
         </div>
       </div>
 
-      <h3 className="mb-2 text-sm font-semibold">Varyantlar ve kâr</h3>
-      <div className="card overflow-x-auto">
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className="text-sm font-semibold">Varyantlar ve kâr</h3>
+        <span className="flex-1" />
+        {!editPrices && !!rc?.variants.length && (
+          <button className="btn btn-sm" onClick={() => setEditPrices(true)}>
+            Fiyatları düzenle
+          </button>
+        )}
+      </div>
+      {editPrices && rc && (
+        <PriceEditor
+          model={model}
+          variants={rc.variants}
+          onCancel={() => setEditPrices(false)}
+          onSaved={(r) => {
+            setRc(r);
+            setEditPrices(false);
+            toast('Fiyatlar kaydedildi');
+          }}
+        />
+      )}
+      <div className={`card overflow-x-auto ${editPrices ? 'hidden' : ''}`}>
         <table className="tbl">
           <thead>
             <tr>
@@ -362,6 +383,133 @@ export function ModelPage({ model }: { model: string }) {
       )}
       {rename && <RenameDialog from={model} onClose={() => setRename(false)} onDone={(to) => go(`/modeller/${encodeURIComponent(to)}`)} />}
     </Page>
+  );
+}
+
+type PriceRow = { list: string; retail: string; retailCur: string; exp: string; expCur: string };
+const decMoney = (t: string) => {
+  const k = parseMoney(t);
+  return k == null ? null : k / 100;
+};
+const CURS_RETAIL = ['TRY', 'USD', 'EUR', 'GBP'];
+const CURS_EXPORT = ['USD', 'EUR', 'GBP'];
+
+/** Varyant fiyatlarını tablo üzerinde düzenleme: üst satır tümüne uygular, her satır ayrıca değişebilir */
+function PriceEditor({ model, variants, onCancel, onSaved }: { model: string; variants: ModelRecipe['variants']; onCancel: () => void; onSaved: (r: ModelRecipe) => void }) {
+  const [rows, setRows] = useState<Record<number, PriceRow>>(() =>
+    Object.fromEntries(
+      variants.map((v) => [
+        v.id,
+        {
+          list: moneyText(v.listPrice),
+          retail: v.retailPrice == null ? '' : moneyText(Math.round(v.retailPrice * 100)),
+          retailCur: v.retailCurrency ?? 'TRY',
+          exp: v.exportPrice == null ? '' : moneyText(Math.round(v.exportPrice * 100)),
+          expCur: v.exportCurrency ?? 'USD',
+        },
+      ]),
+    ),
+  );
+  const [all, setAll] = useState<PriceRow>({ list: '', retail: '', retailCur: 'TRY', exp: '', expCur: 'USD' });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const bad = (t: string) => t.trim() !== '' && parseMoney(t) == null;
+  const invalid = Object.values(rows).some((r) => bad(r.list) || bad(r.retail) || bad(r.exp));
+  const setRow = (id: number, patch: Partial<PriceRow>) => setRows((x) => ({ ...x, [id]: { ...x[id]!, ...patch } }));
+  function applyAll() {
+    setRows((x) =>
+      Object.fromEntries(
+        Object.entries(x).map(([id, r]) => [
+          id,
+          {
+            ...r,
+            ...(all.list.trim() ? { list: all.list } : {}),
+            ...(all.retail.trim() ? { retail: all.retail, retailCur: all.retailCur } : {}),
+            ...(all.exp.trim() ? { exp: all.exp, expCur: all.expCur } : {}),
+          },
+        ]),
+      ),
+    );
+  }
+  async function save() {
+    setBusy(true);
+    setErr('');
+    try {
+      const items = variants.map((v) => {
+        const r = rows[v.id]!;
+        const retail = decMoney(r.retail);
+        const exp = decMoney(r.exp);
+        return { id: v.id, listPrice: parseMoney(r.list), retailPrice: retail, retailCurrency: retail == null ? null : r.retailCur, exportPrice: exp, exportCurrency: exp == null ? null : r.expCur };
+      });
+      onSaved(await api.saveModelPrices(model, items));
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const cell = (value: string, onChange: (v: string) => void, label: string, cur?: { value: string; options: string[]; onChange: (v: string) => void }) => (
+    <div className="flex gap-1">
+      <input className={`input tabular min-w-[6rem] text-right ${bad(value) ? 'border-bad' : ''}`} inputMode="decimal" value={value} placeholder="—" aria-label={label} onChange={(e) => onChange(e.target.value)} />
+      {cur && (
+        <select className="input w-20 shrink-0" value={cur.value} onChange={(e) => cur.onChange(e.target.value)} aria-label={`${label} para birimi`}>
+          {cur.options.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+  return (
+    <div className="card overflow-x-auto">
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>Varyant</th>
+            <th className="w-40 text-right">Yurt içi (toptan, KDV hariç ₺)</th>
+            <th className="w-56 text-right">Tavsiye perakende (KDV dahil)</th>
+            <th className="w-56 text-right">İhracat fiyatı</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr className="bg-brand/5">
+            <td>
+              <div className="font-semibold">Tümü</div>
+              <button className="btn btn-sm mt-1" onClick={applyAll} disabled={!all.list.trim() && !all.retail.trim() && !all.exp.trim()}>
+                ↓ Tümüne uygula
+              </button>
+            </td>
+            <td>{cell(all.list, (v) => setAll({ ...all, list: v }), 'Tümü yurt içi')}</td>
+            <td>{cell(all.retail, (v) => setAll({ ...all, retail: v }), 'Tümü perakende', { value: all.retailCur, options: CURS_RETAIL, onChange: (c) => setAll({ ...all, retailCur: c }) })}</td>
+            <td>{cell(all.exp, (v) => setAll({ ...all, exp: v }), 'Tümü ihracat', { value: all.expCur, options: CURS_EXPORT, onChange: (c) => setAll({ ...all, expCur: c }) })}</td>
+          </tr>
+          {variants.map((v) => {
+            const r = rows[v.id]!;
+            return (
+              <tr key={v.id}>
+                <td>
+                  <span className="font-medium">{v.variant ?? v.name}</span> <span className="text-xs text-muted">{v.code}</span>
+                </td>
+                <td>{cell(r.list, (x) => setRow(v.id, { list: x }), `${v.code} yurt içi`)}</td>
+                <td>{cell(r.retail, (x) => setRow(v.id, { retail: x }), `${v.code} perakende`, { value: r.retailCur, options: CURS_RETAIL, onChange: (c) => setRow(v.id, { retailCur: c }) })}</td>
+                <td>{cell(r.exp, (x) => setRow(v.id, { exp: x }), `${v.code} ihracat`, { value: r.expCur, options: CURS_EXPORT, onChange: (c) => setRow(v.id, { expCur: c }) })}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="flex items-center gap-2 p-3">
+        <span className="text-xs text-muted">Üst satıra yazıp "Tümüne uygula" deyin; farklı olan satırları ayrıca değiştirin. Boş bırakılan fiyat silinir.</span>
+        <span className="flex-1" />
+        {err && <span className="text-sm text-bad">{err}</span>}
+        <button className="btn" onClick={onCancel}>
+          Vazgeç
+        </button>
+        <button className="btn btn-primary" disabled={invalid || busy} onClick={save}>
+          Fiyatları kaydet
+        </button>
+      </div>
+    </div>
   );
 }
 

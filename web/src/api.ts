@@ -744,6 +744,8 @@ export const api = {
   modelRecipe: (model: string) => req<ModelRecipe>('GET', `/api/models/recipe${qs({ model })}`),
   modelTemplate: () => req<CostItem[]>('GET', '/api/models/template'),
   saveRecipe: (model: string, items: CostItem[], batchQty = 1) => req<ModelRecipe>('PUT', '/api/models/recipe', { model, items, batchQty }),
+  saveModelPrices: (model: string, items: { id: number; listPrice: number | null; retailPrice: number | null; retailCurrency: string | null; exportPrice: number | null; exportCurrency: string | null }[]) =>
+    req<ModelRecipe>('PUT', '/api/models/prices', { model, items }),
   renameModel: (from: string, to: string) => req('POST', '/api/models/rename', { from, to }),
   createVariants: (b: {
     model: string; codePrefix: string; colors: string[]; sizes: string[]; category?: string | null; listPrice?: number | null;

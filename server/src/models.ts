@@ -163,6 +163,38 @@ export function registerModels(app: FastifyInstance, { db }: { db: Db }) {
     return recipe(db, b.model);
   });
 
+  /** Varyant fiyatlarını toplu kaydet (yurt içi toptan, tavsiye perakende, ihracat); yalnız bu modelin ürünleri */
+  app.put('/api/models/prices', async (req) => {
+    const b = z
+      .object({
+        model: z.string().trim().min(1).max(80),
+        items: z
+          .array(
+            z.object({
+              id: z.number().int().positive(),
+              listPrice: z.number().int().min(0).nullable(),
+              retailPrice: z.number().min(0).nullable(),
+              retailCurrency: z.enum(['TRY', 'USD', 'EUR', 'GBP']).nullable(),
+              exportPrice: z.number().min(0).nullable(),
+              exportCurrency: z.enum(['USD', 'EUR', 'GBP']).nullable(),
+            }),
+          )
+          .max(500),
+      })
+      .parse(req.body);
+    await db.tx(async (q) => {
+      for (const i of b.items) {
+        const r = await q.query(
+          `UPDATE products SET list_price = $3, retail_price = $4, retail_currency = $5, export_price = $6, export_currency = $7
+           WHERE id = $1 AND model = $2 RETURNING id`,
+          [i.id, b.model, i.listPrice, i.retailPrice, i.retailPrice == null ? null : (i.retailCurrency ?? 'TRY'), i.exportPrice, i.exportPrice == null ? null : (i.exportCurrency ?? 'USD')],
+        );
+        if (!r.length) throw fail(400, 'Ürün bu modele ait değil');
+      }
+    });
+    return recipe(db, b.model);
+  });
+
   /** Model adını değiştir (varyantlar ve maliyet kartı birlikte) */
   app.post('/api/models/rename', async (req) => {
     const b = z.object({ from: z.string().trim().min(1), to: z.string().trim().min(1).max(80) }).parse(req.body);
