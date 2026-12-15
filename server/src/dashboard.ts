@@ -278,16 +278,31 @@ export function registerDashboard(app: FastifyInstance, { db, now }: { db: Db; n
        WHERE NOT dl.is_promo AND d.date BETWEEN $1 AND $2 GROUP BY 1, 2`,
       [start, today],
     );
+    // elden satış (faturasız) ve hediye: depodan çıkış hareketleri
+    const outRows = await db.query<{ month: string; type: string; amount: number; qty: number; cogs: number }>(
+      `SELECT to_char(t.date, 'YYYY-MM') "month", t.type, MAX(t.amount)::float8 amount, -SUM(m.qty)::int qty, COALESCE(SUM(-m.qty * m.unit_cost), 0) cogs
+       FROM stock_transfers t JOIN stock_moves m ON m.transfer_id = t.id
+       WHERE t.type IN ('cash_sale','gift') AND t.date BETWEEN $1 AND $2 GROUP BY t.id`,
+      [start, today],
+    );
     const monthly = Array.from({ length: 12 }, (_, i) => {
       const month = addMonths(start, i).slice(0, 7);
       const rs = monthRows.filter((r) => r.month === month);
+      const os = outRows.filter((r) => r.month === month);
       const sum = (f: (r: (typeof rs)[number]) => number) => rs.reduce((t, r) => t + Number(f(r)), 0);
+      const osum = (type: string, f: (r: (typeof os)[number]) => number) => os.filter((r) => r.type === type).reduce((t, r) => t + Number(f(r)), 0);
+      const cashRevenue = osum('cash_sale', (r) => r.amount ?? 0);
+      const giftCost = Math.round(osum('gift', (r) => r.cogs));
       return {
         month,
-        revenue: sum((r) => r.revenue),
-        qty: sum((r) => r.qty),
+        revenue: sum((r) => r.revenue) + cashRevenue,
+        qty: sum((r) => r.qty) + osum('cash_sale', (r) => r.qty),
         consignRevenue: sum((r) => (r.consign ? r.revenue : 0)),
-        net: Math.round(sum((r) => r.revenue - r.cogs)),
+        cashRevenue,
+        cashQty: osum('cash_sale', (r) => r.qty),
+        giftQty: osum('gift', (r) => r.qty),
+        giftCost,
+        net: Math.round(sum((r) => r.revenue - r.cogs) + cashRevenue - osum('cash_sale', (r) => r.cogs) - giftCost),
       };
     });
 

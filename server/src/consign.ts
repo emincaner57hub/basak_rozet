@@ -15,6 +15,8 @@ export const TRANSFER_TYPES = {
   consign_return: { from: 'consign', to: 'main', label: 'Konsinyeden iade' },
   abroad_out: { from: 'main', to: 'abroad', label: 'Yurt dışı depoya gönderildi' },
   abroad_return: { from: 'abroad', to: 'main', label: 'Yurt dışı depodan geri' },
+  cash_sale: { from: 'main', to: null, label: 'Elden satış (faturasız)' },
+  gift: { from: 'main', to: null, label: 'Hediye' },
 } as const;
 type TType = keyof typeof TRANSFER_TYPES;
 type Loc = 'main' | 'consign' | 'abroad';
@@ -57,7 +59,9 @@ export function registerConsign(app: FastifyInstance, { db, currentUser }: { db:
   app.get('/api/transfers', async () =>
     db.query(
       `SELECT t.id, t.date, t.type, t.customer_id "customerId", c.name "customerName", t.note, t.created_at "createdAt", u.name "userName",
-              COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.transfer_id = t.id AND m.qty > 0), 0)::int qty
+              t.amount::float8 amount, t.party, t.pay_method "payMethod",
+              COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.transfer_id = t.id AND m.qty > 0), (SELECT -SUM(m.qty) FROM stock_moves m WHERE m.transfer_id = t.id), 0)::int qty,
+              (SELECT ROUND(COALESCE(SUM(-m.qty * m.unit_cost), 0)) FROM stock_moves m WHERE m.transfer_id = t.id AND m.qty < 0 AND t.type IN ('cash_sale','gift'))::float8 cost
        FROM stock_transfers t LEFT JOIN customers c ON c.id = t.customer_id LEFT JOIN users u ON u.id = t.created_by
        ORDER BY t.date DESC, t.id DESC LIMIT 300`,
     ),
@@ -71,6 +75,9 @@ export function registerConsign(app: FastifyInstance, { db, currentUser }: { db:
         date: daySchema,
         customerId: z.number().int().positive().nullish(),
         note: optText(200),
+        amount: z.number().int().min(0).max(1e13).nullish(), // elden satışta alınan tutar (kuruş)
+        party: optText(120), // alıcı / hediye edilen
+        payMethod: z.enum(['cash', 'transfer', 'card']).nullish(),
         lines: z
           .array(z.object({ productId: z.number().int().positive(), qty: z.number().int().positive().max(1_000_000) }))
           .min(1, 'En az bir ürün girin')
@@ -80,6 +87,7 @@ export function registerConsign(app: FastifyInstance, { db, currentUser }: { db:
     const t = TRANSFER_TYPES[b.type];
     const consign = t.from === 'consign' || t.to === 'consign';
     if (consign && !b.customerId) throw fail(400, 'Mağazayı seçin');
+    if (b.type === 'cash_sale' && b.amount == null) throw fail(400, 'Alınan tutarı girin');
     const customerId = consign ? b.customerId! : null;
     return db.tx(async (q) => {
       if (customerId) {
@@ -98,14 +106,14 @@ export function registerConsign(app: FastifyInstance, { db, currentUser }: { db:
         }
       }
       const [{ id }] = await q.query<{ id: number }>(
-        'INSERT INTO stock_transfers(date, type, customer_id, note, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id',
-        [b.date, b.type, customerId, b.note, currentUser?.(req)?.id ?? null],
+        'INSERT INTO stock_transfers(date, type, customer_id, note, created_by, amount, party, pay_method) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
+        [b.date, b.type, customerId, b.note, currentUser?.(req)?.id ?? null, b.type === 'cash_sale' ? b.amount : null, b.party, b.type === 'cash_sale' ? (b.payMethod ?? 'cash') : null],
       );
       for (const [pid, qty] of need) {
-        for (const [loc, sign] of [[t.from, -1], [t.to, 1]] as const)
+        for (const [loc, sign] of ([[t.from, -1], [t.to, 1]] as const).filter((x): x is readonly [Loc, -1 | 1] => x[0] != null))
           await q.query(
             `INSERT INTO stock_moves(product_id, date, qty, kind, location, customer_id, transfer_id, created_by, note) VALUES ($1,$2,$3,'transfer',$4,$5,$6,$7,$8)`,
-            [pid, b.date, sign * qty, loc, loc === 'consign' ? customerId : null, id, currentUser?.(req)?.id ?? null, t.label],
+            [pid, b.date, sign * qty, loc, loc === 'consign' ? customerId : null, id, currentUser?.(req)?.id ?? null, [t.label, b.party].filter(Boolean).join(' · ')],
           );
       }
       await recalc(q, [...need.keys()]);

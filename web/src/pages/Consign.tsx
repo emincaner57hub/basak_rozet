@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, TRANSFER_LABEL, type LocationRow, type ModelRecipe, type TransferType } from '../api';
+import { api, PAY_LABEL, TRANSFER_LABEL, type LocationRow, type ModelRecipe, type CashPayMethod as PayMethod, type TransferType } from '../api';
 import { fmtNum, formatTL, today, trDate } from '../money';
 import { Link, useNav } from '../router';
-import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
+import { Badge, Confirm, Empty, ErrorLine, Field, IntInput, Modal, MoneyInput, Page, SearchSelect, Stat, useLoad, useToast } from '../ui';
 
 /**
  * Konsinye ve yurt dışı depo (15.12.2026). Mağazaya bırakılan mal hâlâ bizim stoğumuzdur; mağaza sattıkça bildirir,
@@ -33,6 +33,8 @@ const TYPE_TITLE: Record<TransferType, string> = {
   consign_return: 'Konsinyeden iade al',
   abroad_out: 'Yurt dışı depoya gönder',
   abroad_return: 'Yurt dışı depodan geri al',
+  cash_sale: 'Elden satış (faturasız)',
+  gift: 'Hediye',
 };
 
 /**
@@ -63,10 +65,14 @@ export function TransferDialog({
   const [packs, setPacks] = useState<Record<string, number | null>>({});
   const [date, setDate] = useState(today());
   const [note, setNote] = useState('');
+  const [amount, setAmount] = useState<number | null>(null);
+  const [party, setParty] = useState('');
+  const [payMethod, setPayMethod] = useState<PayMethod>('cash');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const consign = type === 'consign_out' || type === 'consign_return';
-  const fromMain = type === 'consign_out' || type === 'abroad_out';
+  const fromMain = type === 'consign_out' || type === 'abroad_out' || type === 'cash_sale' || type === 'gift';
+  const cash = type === 'cash_sale';
   useEffect(() => {
     setRc(null);
     setQty({});
@@ -100,7 +106,10 @@ export function TransferDialog({
     setErr('');
     try {
       const lines = variants.filter((v) => (qty[v.id] ?? 0) > 0).map((v) => ({ productId: v.id, qty: qty[v.id]! }));
-      await api.createTransfer({ type, date, customerId: consign ? customerId : null, note: note.trim() || null, lines });
+      await api.createTransfer({
+        type, date, customerId: consign ? customerId : null, note: note.trim() || null, lines,
+        amount: cash ? amount : null, party: party.trim() || null, payMethod: cash ? payMethod : null,
+      });
       toast(`${fmtNum(total)} adet · ${TRANSFER_LABEL[type].toLocaleLowerCase('tr')}`);
       onDone();
     } catch (e) {
@@ -122,7 +131,7 @@ export function TransferDialog({
           <button className="btn" onClick={onClose}>
             Vazgeç
           </button>
-          <button className="btn btn-primary" disabled={!total || busy || over.length > 0 || (consign && !customerId)} onClick={save}>
+          <button className="btn btn-primary" disabled={!total || busy || over.length > 0 || (consign && !customerId) || (cash && amount == null)} onClick={save}>
             {TYPE_TITLE[type]}
           </button>
         </>
@@ -145,10 +154,37 @@ export function TransferDialog({
         <Field label="Tarih">
           <input type="date" className="input" value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
-        <Field label="Açıklama (isteğe bağlı)" className={consign ? 'col-span-4' : 'col-span-4'}>
-          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="ör. sezon açılışı, irsaliye no" />
+        {(type === 'cash_sale' || type === 'gift') && (
+          <Field label={cash ? 'Alıcı (isteğe bağlı)' : 'Kime (isteğe bağlı)'}>
+            <input className="input" value={party} onChange={(e) => setParty(e.target.value)} placeholder={cash ? 'ör. Ahmet Bey' : 'ör. kulüp, etkinlik'} />
+          </Field>
+        )}
+        {cash && (
+          <>
+            <Field label="Alınan tutar (₺) *">
+              <MoneyInput value={amount} onChange={setAmount} />
+            </Field>
+            <Field label="Ödeme">
+              <select className="input" value={payMethod} onChange={(e) => setPayMethod(e.target.value as PayMethod)}>
+                {(Object.keys(PAY_LABEL) as PayMethod[]).map((k) => (
+                  <option key={k} value={k}>
+                    {PAY_LABEL[k]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </>
+        )}
+        <Field label="Açıklama (isteğe bağlı)" className={type === 'gift' ? 'col-span-3' : cash ? 'col-span-1' : 'col-span-4'}>
+          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder={type === 'gift' ? 'ör. turnuva ödülü' : 'ör. sezon açılışı, irsaliye no'} />
         </Field>
       </div>
+      {cash && rc && total > 0 && (
+        <p className="mb-2 text-sm text-muted">
+          Liste fiyatıyla (KDV hariç) {formatTL(variants.reduce((t, v) => t + (qty[v.id] ?? 0) * (v.listPrice ?? 0), 0))}. Elden satış belgesizdir; panelde satışlara ayrı kalem olarak eklenir.
+        </p>
+      )}
+      {type === 'gift' && <p className="mb-2 text-sm text-muted">Hediye edilen malın maliyeti panelde gider olarak görünür.</p>}
       {consign && !fromMain && !customerId && <p className="text-sm text-muted">Önce mağazayı seçin.</p>}
       {rc && (consign && !fromMain ? !!customerId : true) && (
         <div className="overflow-x-auto rounded-lg border border-line">
@@ -323,10 +359,16 @@ export function ConsignPage() {
   const sum = (rs: LocationRow[], f: (r: LocationRow) => number) => rs.reduce((t, r) => t + f(r), 0);
   return (
     <Page
-      title="Konsinye ve yurt dışı depo"
+      title="Konsinye, yurt dışı ve elden"
       subtitle="Mağazalara konsinye bırakılan ve yurt dışı depodaki mal hâlâ sizin stoğunuzdur. Mağaza sattıkça 'Satış bildir' ile irsaliye ve fatura kesilir."
       actions={
         <>
+          <button className="btn" onClick={() => setDlg({ type: 'gift' })}>
+            Hediye
+          </button>
+          <button className="btn" onClick={() => setDlg({ type: 'cash_sale' })}>
+            Elden satış
+          </button>
           <button className="btn" onClick={() => setDlg({ type: 'abroad_out' })}>
             Yurt dışına gönder
           </button>
@@ -420,8 +462,9 @@ export function ConsignPage() {
             <tr>
               <th className="w-28">Tarih</th>
               <th>İşlem</th>
-              <th>Mağaza</th>
+              <th>Mağaza / kişi</th>
               <th className="w-20 text-right">Adet</th>
+              <th className="w-32 text-right">Tutar</th>
               <th>Açıklama</th>
               <th className="w-32">Kim</th>
               <th />
@@ -432,8 +475,22 @@ export function ConsignPage() {
               <tr key={t.id}>
                 <td>{trDate(t.date)}</td>
                 <td>{TRANSFER_LABEL[t.type]}</td>
-                <td>{t.customerName ?? '—'}</td>
+                <td>{t.customerName ?? t.party ?? '—'}</td>
                 <td className="tabular text-right">{fmtNum(t.qty)}</td>
+                <td className="tabular text-right">
+                  {t.type === 'cash_sale' ? (
+                    <>
+                      {formatTL(t.amount)}
+                      <div className="text-xs text-muted">{t.payMethod ? PAY_LABEL[t.payMethod] : ''}</div>
+                    </>
+                  ) : t.type === 'gift' ? (
+                    <span className="text-muted" title="Hediye edilen malın maliyeti">
+                      maliyet {formatTL(t.cost)}
+                    </span>
+                  ) : (
+                    ''
+                  )}
+                </td>
                 <td className="text-sm text-muted">{t.note ?? ''}</td>
                 <td className="text-sm">{t.userName ?? '—'}</td>
                 <td className="w-20 text-right">

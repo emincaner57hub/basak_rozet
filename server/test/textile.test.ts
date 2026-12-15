@@ -108,6 +108,23 @@ describe('tekstil', () => {
     const dash = await req('GET', '/api/dashboard');
     expect(dash.stock.some((s: any) => String(s.code).startsWith('SGT'))).toBe(false);
 
+    // elden satış (faturasız) ve hediye: depodan düşer, panelde ayrı
+    await fails(req('POST', '/api/transfers', { type: 'cash_sale', date: today, lines: [{ productId: id('SGT-E-LACIVERT-M'), qty: 2 }] }), /tutarı girin/);
+    const cs = await req('POST', '/api/transfers', { type: 'cash_sale', date: today, amount: 250000, party: 'Ahmet Bey', payMethod: 'cash', lines: [{ productId: id('SGT-E-LACIVERT-M'), qty: 2 }] });
+    await req('POST', '/api/transfers', { type: 'gift', date: today, party: 'Kulüp başkanı', lines: [{ productId: id('SGT-E-LACIVERT-S'), qty: 1 }] });
+    r = await req('GET', '/api/models/recipe?model=Smart');
+    expect(r.variants.find((v: any) => v.code === 'SGT-E-LACIVERT-M').onHand).toBe(14);
+    expect(r.variants.find((v: any) => v.code === 'SGT-E-LACIVERT-S').onHand).toBe(8);
+    const hist = await req<any[]>('GET', '/api/transfers');
+    expect(hist.find((h) => h.id === cs.id)).toMatchObject({ type: 'cash_sale', qty: 2, amount: 250000, party: 'Ahmet Bey', payMethod: 'cash' });
+    expect(hist.find((h) => h.type === 'gift')).toMatchObject({ qty: 1, party: 'Kulüp başkanı', payMethod: null });
+    const t2 = await req('GET', '/api/dashboard/textile');
+    expect(t2.monthly[t2.monthly.length - 1]).toMatchObject({ cashRevenue: 250000, cashQty: 2, giftQty: 1, revenue: 300000 + 250000, qty: 4 });
+    // geri al: mal depoya döner
+    await req('DELETE', `/api/transfers/${cs.id}`);
+    r = await req('GET', '/api/models/recipe?model=Smart');
+    expect(r.variants.find((v: any) => v.code === 'SGT-E-LACIVERT-M').onHand).toBe(16);
+
     // konsinye irsaliye iptal edilirse mal mağazaya geri döner
     await req('POST', `/api/invoices/${inv.id}/cancel`, {}).catch(() => null);
     const cancel = await app.inject({ method: 'POST', url: `/api/dispatches/${d.id}/cancel`, payload: {}, headers: { cookie } });

@@ -666,13 +666,17 @@ export interface AssortRow {
   leftover: number;
   broken: boolean;
 }
-export type TransferType = 'consign_out' | 'consign_return' | 'abroad_out' | 'abroad_return';
+export type TransferType = 'consign_out' | 'consign_return' | 'abroad_out' | 'abroad_return' | 'cash_sale' | 'gift';
 export const TRANSFER_LABEL: Record<TransferType, string> = {
   consign_out: 'Konsinyeye verildi',
   consign_return: 'Konsinyeden iade',
   abroad_out: 'Yurt dışı depoya gönderildi',
   abroad_return: 'Yurt dışı depodan geri',
+  cash_sale: 'Elden satış (faturasız)',
+  gift: 'Hediye',
 };
+export type CashPayMethod = 'cash' | 'transfer' | 'card';
+export const PAY_LABEL: Record<CashPayMethod, string> = { cash: 'Nakit', transfer: 'Havale / EFT', card: 'Kart' };
 export interface LocationRow {
   location: 'consign' | 'abroad';
   customerId: number | null;
@@ -696,6 +700,13 @@ export interface TransferRow {
   createdAt: string;
   userName: string | null;
   qty: number;
+  /** Elden satışta alınan tutar (kuruş) */
+  amount: number | null;
+  /** Alıcı / hediye edilen */
+  party: string | null;
+  payMethod: CashPayMethod | null;
+  /** Elden satış ve hediyede çıkan malın maliyeti (kuruş) */
+  cost: number | null;
 }
 type LocAgg = { qty: number; cost: number; list: number };
 export interface TextileDash {
@@ -703,7 +714,7 @@ export interface TextileDash {
   totals: { main: LocAgg; consign: LocAgg; abroad: LocAgg };
   models: { model: string; main: LocAgg; consign: LocAgg; abroad: LocAgg }[];
   stores: ({ id: number; name: string } & LocAgg)[];
-  monthly: { month: string; revenue: number; qty: number; consignRevenue: number; net: number }[];
+  monthly: { month: string; revenue: number; qty: number; consignRevenue: number; cashRevenue: number; cashQty: number; giftQty: number; giftCost: number; net: number }[];
   assortBroken: AssortRow[];
   assortOk: number;
 }
@@ -827,7 +838,10 @@ export const api = {
   saveAssort: (model: string, items: { rowKey: string; size: string; ratio: number }[]) => req<ModelRecipe>('PUT', '/api/models/assort', { model, items }),
   locations: () => req<LocationRow[]>('GET', '/api/locations'),
   transfers: () => req<TransferRow[]>('GET', '/api/transfers'),
-  createTransfer: (b: { type: TransferType; date: string; customerId?: number | null; note?: string | null; lines: { productId: number; qty: number }[] }) =>
+  createTransfer: (b: {
+    type: TransferType; date: string; customerId?: number | null; note?: string | null; lines: { productId: number; qty: number }[];
+    amount?: number | null; party?: string | null; payMethod?: CashPayMethod | null;
+  }) =>
     req<{ id: number }>('POST', '/api/transfers', b),
   deleteTransfer: (id: number) => req('DELETE', `/api/transfers/${id}`),
   textileDashboard: () => req<TextileDash>('GET', '/api/dashboard/textile'),

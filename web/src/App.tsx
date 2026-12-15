@@ -29,7 +29,7 @@ const NAV: { to: string; label: string; icon: string; group?: string }[] = [
   { to: '/musteriler', label: 'Müşteri ve Adaylar', icon: '☕', group: 'Kayıtlar' },
   { to: '/urunler', label: 'Ürünler ve stok', icon: '✪', group: 'Kayıtlar' },
   { to: '/modeller', label: 'Modeller ve maliyet', icon: '✂', group: 'Kayıtlar' },
-  { to: '/konsinye', label: 'Konsinye ve yurt dışı', icon: '⇆', group: 'Kayıtlar' },
+  { to: '/konsinye', label: 'Konsinye, yurt dışı, elden', icon: '⇆', group: 'Kayıtlar' },
   { to: '/alimlar', label: 'Alımlar', icon: '✈', group: 'Kayıtlar' },
   { to: '/raporlar', label: 'Raporlar', icon: '▤', group: 'Analiz' },
   { to: '/ayarlar', label: 'Ayarlar', icon: '⚙', group: 'Analiz' },

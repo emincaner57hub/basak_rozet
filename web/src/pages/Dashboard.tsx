@@ -434,7 +434,7 @@ function TextilePanel({ tabs }: { tabs: ReactNode }) {
       <div className="mb-2 flex flex-wrap items-center gap-3">
         <h1 className="flex-1 text-2xl font-semibold">Genel Bakış</h1>
         <button className="btn" onClick={() => go('/konsinye')}>
-          Konsinye ve yurt dışı
+          Konsinye, yurt dışı, elden
         </button>
         <button className="btn btn-primary" onClick={() => go('/modeller')}>
           Modeller
@@ -449,7 +449,13 @@ function TextilePanel({ tabs }: { tabs: ReactNode }) {
               <Change value={prev && prev.revenue ? (cur.revenue - prev.revenue) / prev.revenue : null} sub="(geçen aya göre)" />
               <div className="text-sm text-muted">
                 {fmtNum(cur.qty)} adet{cur.consignRevenue ? ` · konsinye ${tl0(cur.consignRevenue)}` : ''}
+                {cur.cashRevenue ? ` · elden ${tl0(cur.cashRevenue)}` : ''}
               </div>
+              {cur.giftQty > 0 && (
+                <div className="text-sm text-muted">
+                  Hediye: {fmtNum(cur.giftQty)} adet ({tl0(cur.giftCost)} maliyet)
+                </div>
+              )}
             </Kpi>
             <Kpi icon="box" label="Depodaki mal (maliyet)" value={tl0(t.totals.main.cost)} onClick={() => go('/modeller')}>
               <span className="text-sm text-muted">{fmtNum(t.totals.main.qty)} adet</span>

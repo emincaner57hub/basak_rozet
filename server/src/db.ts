@@ -559,6 +559,14 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (model, row_key, size)
   );
   `,
+  // 17 — Elden satış (faturasız; alınan tutar ve ödeme şekli) ve hediye: depodan çıkış, belge yok
+  `
+  ALTER TABLE stock_transfers DROP CONSTRAINT stock_transfers_type_check;
+  ALTER TABLE stock_transfers ADD CONSTRAINT stock_transfers_type_check CHECK (type IN ('consign_out','consign_return','abroad_out','abroad_return','cash_sale','gift'));
+  ALTER TABLE stock_transfers ADD COLUMN amount BIGINT CHECK (amount IS NULL OR amount >= 0);
+  ALTER TABLE stock_transfers ADD COLUMN party TEXT;
+  ALTER TABLE stock_transfers ADD COLUMN pay_method TEXT CHECK (pay_method IS NULL OR pay_method IN ('cash','transfer','card'));
+  `,
 ];
 
 async function migrate(db: Db, MIGRATIONS: string[]) {
